@@ -1291,7 +1291,7 @@ async function renderVacationsList() {
       <div class="flex items-center justify-between gap-4" data-view>
         <div>
           <p class="font-medium">${escapeHtml(name)}${vacationStatusBadgeHtml(v.status)}</p>
-          <p class="text-sm text-slate-500">${formatDateBR(v.start_date)} a ${formatDateBR(v.end_date)} · ${formatBusinessDays(days)}${v.charge_year != null && String(v.charge_year) !== v.start_date.slice(0, 4) ? ` · desconta do saldo de ${escapeHtml(String(v.charge_year))}` : ""}</p>
+          <p class="text-sm text-slate-500">${formatDateBR(v.start_date)} a ${formatDateBR(v.end_date)} · ${formatBusinessDays(days)}</p>
         </div>
         <div class="flex gap-3 shrink-0">
           ${currentProfile?.is_admin && v.status === "pending" ? `
