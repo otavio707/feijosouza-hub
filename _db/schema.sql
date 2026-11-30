@@ -1921,3 +1921,68 @@ alter table public.fin_expenses
 -- Usada pelo botão "Copiar fixas para os meses seguintes" e pela planilha exportada.
 alter table public.fin_expenses add column if not exists is_fixed boolean not null default false;
 alter table public.fin_revenues add column if not exists is_fixed boolean not null default false;
+
+-- ----------------------------------------------------------------------------
+-- 37. FÉRIAS — "descontar do saldo de outro ano" (charge_year)
+-- ----------------------------------------------------------------------------
+-- Normalmente as férias descontam do ano civil em que COMEÇAM. Quando a
+-- administração antecipa o período aquisitivo de alguém (férias que começam
+-- antes de a pessoa completar 6 meses), charge_year indica de qual ano elas
+-- devem sair (ex.: começam em dez/2026 e saem do saldo de 2027). Só
+-- administradores definem; nulo = regra normal (ano do início).
+alter table public.vacations
+  add column if not exists charge_year smallint
+  check (charge_year is null or charge_year between 2000 and 2100);
+
+create or replace function public.vacations_enforce_approval()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  actor_is_admin boolean := false;
+  days int;
+begin
+  -- Alterações feitas direto no SQL Editor (sem usuário autenticado) passam livres.
+  if auth.role() is distinct from 'authenticated' then
+    return new;
+  end if;
+
+  select coalesce(p.is_admin, false) into actor_is_admin
+  from public.profiles p
+  where p.id = auth.uid();
+
+  if actor_is_admin then
+    -- Administrador decide: registra quem e quando ao aprovar/recusar.
+    if tg_op = 'UPDATE' and new.status is distinct from old.status then
+      if new.status in ('approved', 'rejected') then
+        new.decided_by := auth.uid();
+        new.decided_at := now();
+      else
+        new.decided_by := null;
+        new.decided_at := null;
+      end if;
+    end if;
+    return new;
+  end if;
+
+  -- Pessoa comum: nunca define o ano de desconto.
+  new.charge_year := case when tg_op = 'INSERT' then null else old.charge_year end;
+
+  -- Pessoa comum: nunca decide o próprio status.
+  if tg_op = 'INSERT'
+     or new.start_date is distinct from old.start_date
+     or new.end_date is distinct from old.end_date then
+    days := public.br_business_days(new.start_date, new.end_date);
+    new.status := case when days > 5 then 'pending' else 'approved' end;
+    new.decided_by := null;
+    new.decided_at := null;
+  else
+    new.status := old.status;
+    new.decided_by := old.decided_by;
+    new.decided_at := old.decided_at;
+  end if;
+
+  return new;
+end;
+$$;
