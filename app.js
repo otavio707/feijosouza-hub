@@ -525,8 +525,12 @@ function vacationLedger(hireDateIso, vacations, todayIso) {
     counted.forEach((v) => {
       // Férias que atravessam a virada do ano descontam INTEIRAS do saldo do
       // ano em que começam (ex.: 22/12/2026 a 15/01/2027 sai todo de 2026).
-      if (Number(v.start_date.split("-")[0]) !== y) return;
-      const s = v.start_date > from ? v.start_date : from;
+      // Exceção: se a administração definiu charge_year (período aquisitivo
+      // antecipado), as férias saem INTEIRAS do saldo desse ano, mesmo que
+      // comecem antes dele e antes do fim do período aquisitivo.
+      const chargeYear = v.charge_year != null ? Number(v.charge_year) : Number(v.start_date.split("-")[0]);
+      if (chargeYear !== y) return;
+      const s = v.charge_year != null ? v.start_date : v.start_date > from ? v.start_date : from;
       const e = v.end_date;
       if (e < s) return;
       const days = countBusinessDays(s, e);
@@ -1261,7 +1265,7 @@ async function renderVacationsList() {
 
   const { data: vacations, error } = await sb
     .from("vacations")
-    .select("id, user_id, start_date, end_date, status, profiles!user_id!inner(full_name, email)")
+    .select("id, user_id, start_date, end_date, status, charge_year, profiles!user_id!inner(full_name, email)")
     .is("profiles.left_at", null)
     .order("start_date");
 
@@ -1287,7 +1291,7 @@ async function renderVacationsList() {
       <div class="flex items-center justify-between gap-4" data-view>
         <div>
           <p class="font-medium">${escapeHtml(name)}${vacationStatusBadgeHtml(v.status)}</p>
-          <p class="text-sm text-slate-500">${formatDateBR(v.start_date)} a ${formatDateBR(v.end_date)} · ${formatBusinessDays(days)}</p>
+          <p class="text-sm text-slate-500">${formatDateBR(v.start_date)} a ${formatDateBR(v.end_date)} · ${formatBusinessDays(days)}${v.charge_year != null && String(v.charge_year) !== v.start_date.slice(0, 4) ? ` · desconta do saldo de ${escapeHtml(String(v.charge_year))}` : ""}</p>
         </div>
         <div class="flex gap-3 shrink-0">
           ${currentProfile?.is_admin && v.status === "pending" ? `
@@ -1532,7 +1536,7 @@ async function renderVacationBalancesPanel() {
   const [{ data: profiles, error: profilesError }, { data: details }, { data: vacs }] = await Promise.all([
     sb.from("profiles").select("id, full_name, email").is("left_at", null).order("full_name"),
     sb.from("employee_profile_details").select("user_id, hire_date, vacation_balance_days, updated_at"),
-    sb.from("vacations").select("user_id, start_date, end_date, status, created_at, decided_at"),
+    sb.from("vacations").select("user_id, start_date, end_date, status, charge_year, created_at, decided_at"),
   ]);
   if (profilesError) {
     box.innerHTML = `<p class="text-sm text-red-500">Erro ao carregar os saldos: ${escapeHtml(profilesError.message)}</p>`;
@@ -3905,7 +3909,7 @@ function manualBalanceAfterUse(details, vacations, todayIso) {
   let used = 0;
   (vacations || []).forEach((v) => {
     if (v.status !== "approved") return;
-    if (String(v.start_date).slice(0, 4) !== year) return;
+    if (String(v.charge_year ?? String(v.start_date).slice(0, 4)) !== year) return;
     const stamps = [v.created_at, v.decided_at].filter(Boolean).map((t) => Date.parse(t));
     if (!stamps.length || Number.isNaN(savedAt)) return;
     if (Math.max(...stamps) <= savedAt) return;
@@ -3934,7 +3938,7 @@ async function loadProfileTab() {
   const [{ data: myDetails }, { data: myFeedback }, { data: myVacations }] = await Promise.all([
     sb.from("employee_profile_details").select("*").eq("user_id", currentUser.id).maybeSingle(),
     sb.from("feedback_entries").select("*").eq("user_id", currentUser.id).order("created_at", { ascending: false }),
-    sb.from("vacations").select("start_date, end_date, status, created_at, decided_at").eq("user_id", currentUser.id),
+    sb.from("vacations").select("start_date, end_date, status, charge_year, created_at, decided_at").eq("user_id", currentUser.id),
   ]);
 
   document.getElementById("profile-hire-date").textContent = myDetails?.hire_date
@@ -4007,7 +4011,7 @@ async function loadProfileEditorFor(userId) {
   const [{ data: details }, { data: feedback }, { data: vacations }] = await Promise.all([
     sb.from("employee_profile_details").select("*").eq("user_id", userId).maybeSingle(),
     sb.from("feedback_entries").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
-    sb.from("vacations").select("start_date, end_date, status, created_at, decided_at").eq("user_id", userId),
+    sb.from("vacations").select("start_date, end_date, status, charge_year, created_at, decided_at").eq("user_id", userId),
   ]);
 
   document.getElementById("profile-editor-hire-date").value = details?.hire_date || "";
