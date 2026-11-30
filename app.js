@@ -1278,7 +1278,7 @@ async function renderVacationsList() {
     return;
   }
 
-  vacations.forEach((v) => {
+  const buildVacationRow = (v) => {
     const name = v.profiles?.full_name || v.profiles?.email || "—";
     const days = countBusinessDays(v.start_date, v.end_date);
     const row = document.createElement("div");
@@ -1390,9 +1390,79 @@ async function renderVacationsList() {
       });
     }
 
-    list.appendChild(row);
-  });
+    return row;
+  };
+
+  // Organização da lista: em curso e próximas em destaque (próximas agrupadas
+  // por mês); as já tiradas (fim antes de hoje) ficam recolhidas, por ano.
+  const todayIso = toISODate(new Date());
+  const ongoing = vacations.filter((v) => v.start_date <= todayIso && v.end_date >= todayIso);
+  const upcoming = vacations.filter((v) => v.start_date > todayIso);
+  const past = vacations.filter((v) => v.end_date < todayIso);
+  const MONTH_LABELS = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+  const heading = (text, extra = "") =>
+    `<div class="px-4 py-2 bg-slate-50 text-xs font-medium uppercase tracking-wide text-brand-slate ${extra}">${text}</div>`;
+  const addGroup = (parent, title, items) => {
+    const wrap = document.createElement("div");
+    wrap.innerHTML = heading(title);
+    items.forEach((v) => wrap.appendChild(buildVacationRow(v)));
+    parent.appendChild(wrap);
+  };
+
+  if (ongoing.length) addGroup(list, "Em curso", ongoing);
+
+  if (upcoming.length) {
+    const byMonth = new Map();
+    upcoming.forEach((v) => {
+      const key = v.start_date.slice(0, 7);
+      if (!byMonth.has(key)) byMonth.set(key, []);
+      byMonth.get(key).push(v);
+    });
+    [...byMonth.keys()].sort().forEach((key) => {
+      const [y, m] = key.split("-");
+      addGroup(list, `${MONTH_LABELS[Number(m) - 1]} de ${y}`, byMonth.get(key));
+    });
+  } else if (!ongoing.length) {
+    const empty = document.createElement("p");
+    empty.className = "p-5 text-sm text-slate-400";
+    empty.textContent = "Nenhuma férias agendada.";
+    list.appendChild(empty);
+  }
+
+  if (past.length) {
+    const box = document.createElement("div");
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "w-full text-left px-4 py-3 text-sm text-brand-slate hover:bg-slate-50";
+    const body = document.createElement("div");
+    body.className = "border-t border-slate-100";
+    const byYear = new Map();
+    past
+      .slice()
+      .reverse()
+      .forEach((v) => {
+        const y = v.start_date.slice(0, 4);
+        if (!byYear.has(y)) byYear.set(y, []);
+        byYear.get(y).push(v);
+      });
+    byYear.forEach((items, y) => addGroup(body, `Tiradas em ${y}`, items));
+    const paint = () => {
+      toggle.textContent = `${vacationPastOpen ? "Esconder" : "Ver"} férias passadas (${past.length}) ${vacationPastOpen ? "▴" : "▾"}`;
+      body.classList.toggle("hidden", !vacationPastOpen);
+    };
+    toggle.addEventListener("click", () => {
+      vacationPastOpen = !vacationPastOpen;
+      paint();
+    });
+    paint();
+    box.appendChild(toggle);
+    box.appendChild(body);
+    list.appendChild(box);
+  }
 }
+
+// Mantém aberta/fechada a lista de férias passadas entre as atualizações da tela.
+let vacationPastOpen = false;
 
 // Selo de status ao lado do nome na lista de férias (texto fixo, sem dados
 // digitados por usuários).
