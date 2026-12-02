@@ -276,7 +276,7 @@
   function partyRow(x, i) {
     return `<div class="grid grid-cols-[1fr_150px_auto_auto] gap-2 items-center" data-party="${i}">
       <input data-pf="name" type="text" maxlength="300" value="${esc(x.name)}" placeholder="Nome" class="${INPUT}" />
-      <select data-pf="role" class="${INPUT}"><option value=""></option>${PARTY_ROLES.map((r) => `<option ${x.role === r ? "selected" : ""}>${esc(r)}</option>`).join("")}</select>
+      <select data-pf="role" class="${INPUT}"><option value=""></option>${(x.role && !PARTY_ROLES.includes(x.role) ? [...PARTY_ROLES, x.role] : PARTY_ROLES).map((r) => `<option ${x.role === r ? "selected" : ""}>${esc(r)}</option>`).join("")}</select>
       <label class="text-xs text-brand-slate flex items-center gap-1"><input data-pf="is_client" type="checkbox" ${x.is_client ? "checked" : ""} />cliente</label>
       <button type="button" data-proc-rm-party="${i}" class="text-xs underline text-brand-slate">Remover</button></div>`;
   }
