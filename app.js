@@ -137,6 +137,7 @@ function goToPanel(key) {
   if (key === "equipe") renderTeamCalendar().catch((e) => console.error("Calendário:", e));
   if (key === "pedidos") renderRequests().catch((e) => console.error("Pedidos:", e));
   if (key === "comercial" && window.renderCrm) window.renderCrm().catch((e) => console.error("Comercial:", e));
+  if (key === "processos" && window.renderProcesses) window.renderProcesses().catch((e) => console.error("Processos:", e));
   if (key === "financeiro" && window.renderFinance) window.renderFinance().catch((e) => console.error("Financeiro:", e));
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
