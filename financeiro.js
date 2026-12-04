@@ -75,6 +75,7 @@
     reserves: [],
     reservesAll: [], // todas as linhas de reservas (todos os anos) — alimenta o painel de saldos
     hideReceived: false, // aba Mês: esconder receitas já recebidas
+    hidePaid: false, // aba Mês: esconder despesas já pagas
     fund: null, // último saldo do fundo de reserva (independe do ano aberto)
     yearGoal: null,
     proj: [],
@@ -429,13 +430,17 @@
 
     // Despesas agrupadas por tipo
     let expBody = "";
+    let hiddenPaidN = 0;
     for (const cat of fin.cats) {
       const list = c.exps.filter((e) => e.category_id === cat.id);
       if (!list.length) continue;
+      const shown = fin.hidePaid ? list.filter((e) => paidState(e) !== 2) : list;
+      hiddenPaidN += list.length - shown.length;
+      if (!shown.length) continue;
       const sp = sum(list.filter((e) => e.counted), (e) => e.planned);
       const se = sum(list.filter((e) => e.counted), (e) => e.executed);
       expBody += `<tr class="bg-slate-50"><td class="${TD} font-medium text-brand-navy">${esc(cat.name)}</td><td class="${TDR} font-medium">${money(sp)}</td><td class="${TDR} font-medium">${money(se)}</td><td></td><td></td></tr>`;
-      expBody += list
+      expBody += shown
         .map(
           (e) => `<tr class="border-t border-slate-100 ${e.counted ? "" : "text-brand-slate bg-slate-50"}">
           <td class="${TD} pl-5">${esc(e.description)}${e.counted ? "" : notCountedBadge}${e.paid_by ? `<div class="text-xs text-amber-800">Reembolsável · pago por ${esc(e.paid_by)}</div>` : ""}${e.note ? `<div class="text-xs text-brand-slate">${esc(e.note)}</div>` : ""}</td>
@@ -445,12 +450,15 @@
         )
         .join("");
     }
-    const expTable = c.exps.length
+    const expTable = c.exps.length && !expBody
+      ? emptyMsg("Todas as despesas deste mês já foram pagas.") + tableWrap(`<tfoot><tr class="font-medium"><td class="${TD}">Total</td><td class="${TDR}">${money(c.planned)}</td><td class="${TDR}">${money(c.executed)}</td><td class="${TDR} text-xs text-brand-slate font-normal">${hiddenPaidN} paga(s) oculta(s)</td></tr></tfoot>`)
+      : c.exps.length
       ? tableWrap(`<thead><tr><th class="${TH}">Despesa</th><th class="${THR}">Planejado</th><th class="${THR}">Executado</th><th class="${THC}">Pago</th><th></th></tr></thead>
         <tbody>${expBody}</tbody>
-        <tfoot><tr class="border-t-2 border-slate-200 font-medium"><td class="${TD}">Total</td><td class="${TDR}">${money(c.planned)}</td><td class="${TDR}">${money(c.executed)}</td><td colspan="2" class="${TDR} text-xs text-brand-slate font-normal">A pagar: ${money(r2(c.planned - c.executed))}</td></tr></tfoot>`)
+        <tfoot><tr class="border-t-2 border-slate-200 font-medium"><td class="${TD}">Total</td><td class="${TDR}">${money(c.planned)}</td><td class="${TDR}">${money(c.executed)}</td><td colspan="2" class="${TDR} text-xs text-brand-slate font-normal">A pagar: ${money(r2(c.planned - c.executed))}${hiddenPaidN ? ` · ${hiddenPaidN} paga(s) oculta(s)` : ""}</td></tr></tfoot>`)
       : emptyMsg("Nenhuma despesa lançada neste mês.");
-    const expSection = section("Despesas por tipo", `<button type="button" data-fin="new-exp" class="btn-primary">Nova despesa</button>`, expTable);
+    const hidePaidBtn = c.exps.length ? `<button type="button" data-fin="toggle-hide-paid" class="${BTN} mr-2">${fin.hidePaid ? "Mostrar pagas" : "Ocultar pagas"}</button>` : "";
+    const expSection = section("Despesas por tipo", hidePaidBtn + `<button type="button" data-fin="new-exp" class="btn-primary">Nova despesa</button>`, expTable);
 
     const copyBtn = !c.exps.length && fin.month > 1 && calcMonth(fin.month - 1).exps.length
       ? `<p class="text-sm mb-3"><button type="button" data-fin="copy-exp" class="text-brand-navy underline">Copiar as despesas de ${MONTHS[fin.month - 2]} para ${MONTHS[fin.month - 1]}</button> <span class="text-xs text-brand-slate">(copia descrição, tipo e valor planejado; o executado fica zerado)</span></p>`
@@ -1344,6 +1352,7 @@
         case "month-next": setMonth(fin.month + 1); break;
         case "kind": fin.kind = t.dataset.kind; renderBody(); break;
         case "toggle-hide-recv": fin.hideReceived = !fin.hideReceived; renderBody(); break;
+        case "toggle-hide-paid": fin.hidePaid = !fin.hidePaid; renderBody(); break;
         case "new-rev": openModal("rev"); break;
         case "edit-rev": openModal("rev", id); break;
         case "new-exp": openModal("exp"); break;
