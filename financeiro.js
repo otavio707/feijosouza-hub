@@ -836,12 +836,12 @@
       case "res": {
         const r = isNew ? { month: monthIso(fin.year, fin.month) } : fin.reserves.find((x) => x.id === id) || fin.reservesAll.find((x) => x.id === id) || {};
         title = isNew ? "Nova subconta" : "Editar subconta";
-        canDelete = false;
+        canDelete = !isNew;
         inner = `<div class="grid sm:grid-cols-2 gap-3">
           ${fld("Saldo referente ao mês", selectInput("f-month", resMonthOptions(r.month), r.month))}
           ${fld("Nome da subconta", text("f-name", r.name, 120, "Ex.: Fundo de reserva escritório"))}
           ${fld("Saldo (R$)", moneyInput("f-amount", r.amount))}
-          </div>${fld("Observação (opcional)", textArea("f-note", r.note), "mt-3")}`;
+          </div>${fld("Observação (opcional)", textArea("f-note", r.note), "mt-3")}${!isNew && md.confirmDelete ? `<p class="text-sm text-rose-600 mt-3">Excluir a subconta “${esc(r.name || "")}” remove a linha do painel e apaga todos os saldos antigos dela. Não dá para desfazer.</p>` : ""}`;
         break;
       }
       case "yeargoal": {
@@ -925,7 +925,7 @@
     const delArea = canDelete
       ? md.confirmDelete
         ? `<button type="button" data-fin="modal-delete" class="rounded-lg bg-rose-600 text-white px-3 py-2 text-sm">Confirmar exclusão</button><button type="button" data-fin="modal-cancel-delete" class="text-sm text-brand-slate underline">Não excluir</button>`
-        : `<button type="button" data-fin="modal-ask-delete" class="text-sm text-rose-600 underline">Excluir</button>`
+        : `<button type="button" data-fin="modal-ask-delete" class="text-sm text-rose-600 underline">${md.kind === "res" ? "Excluir subconta" : "Excluir"}</button>`
       : "";
     return `
     <div class="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="${esc(title)}">
@@ -1190,12 +1190,23 @@
     if (!md || md.id == null || !TABLE_OF[md.kind] || fin.saving) return;
     fin.saving = true;
     try {
-      const { error } = await sb.from(TABLE_OF[md.kind]).delete().eq("id", md.id);
+      let q = sb.from(TABLE_OF[md.kind]).delete();
+      let okMsg = "Lançamento excluído.";
+      if (md.kind === "res") {
+        // O painel é montado pelo nome: para a subconta sumir, apagam-se todas as linhas dela (saldos antigos incluídos).
+        const row = fin.reserves.find((x) => x.id === md.id) || fin.reservesAll.find((x) => x.id === md.id);
+        if (!row || !row.name) throw new Error("subconta não encontrada");
+        q = q.eq("name", row.name);
+        okMsg = "Subconta excluída.";
+      } else {
+        q = q.eq("id", md.id);
+      }
+      const { error } = await q;
       if (error) throw error;
       fin.modal = null;
       await reloadAndRender();
       renderModalHost();
-      flash("Lançamento excluído.");
+      flash(okMsg);
     } catch (e) {
       setModalError("Não foi possível excluir: " + friendlyError(e));
     } finally {
