@@ -73,6 +73,8 @@
     months: [],
     dists: [],
     reserves: [],
+    reservesAll: [], // todas as linhas de reservas (todos os anos) — alimenta o painel de saldos
+    hideReceived: false, // aba Mês: esconder receitas já recebidas
     fund: null, // último saldo do fundo de reserva (independe do ano aberto)
     yearGoal: null,
     proj: [],
@@ -165,7 +167,7 @@
       fetchAll(() => sb.from("fin_months").select("*").gte("month", from).lt("month", to).order("month")),
       fetchAll(() => sb.from("fin_distributions").select("*").gte("month", from).lt("month", to).order("month").order("id")),
       fetchAll(() => sb.from("fin_reserves").select("*").gte("month", from).lt("month", to).order("month").order("id")),
-      fetchAll(() => sb.from("fin_reserves").select("month,name,amount").ilike("name", "fundo de reserva%").order("month")),
+      fetchAll(() => sb.from("fin_reserves").select("id,month,name,amount,note").order("month").order("id")),
       sb.from("fin_year_goals").select("*").eq("year", y).maybeSingle(),
       fetchAll(() => sb.from("fin_projections").select("*").eq("year", y).order("month_num")),
       fetchAll(() => sb.from("fin_bonus").select("*").order("id")),
@@ -178,7 +180,9 @@
     fin.months = months;
     fin.dists = dists;
     fin.reserves = reserves;
-    fin.fund = fundRows.length ? fundRows.reduce((a, b) => (String(b.month) >= String(a.month) ? b : a)) : null;
+    fin.reservesAll = fundRows;
+    const fundOnly = fundRows.filter((r) => /^fundo de reserva/i.test(String(r.name || "")));
+    fin.fund = fundOnly.length ? fundOnly.reduce((a, b) => (String(b.month) >= String(a.month) ? b : a)) : null;
     fin.yearGoal = goals.data || null;
     fin.proj = proj;
     fin.bonus = bonus;
@@ -400,7 +404,9 @@
     <p class="text-sm text-brand-slate mb-4">Divisão do lucro realizado: ${partners.map((p) => `${esc(p)} <strong class="text-brand-navy tabular-nums ${signCls(c.profit)}">${money(r2(c.profit * share))}</strong>`).join(" · ")} · distribuído no mês: <strong class="text-brand-navy tabular-nums">${money(c.distributed)}</strong>${c.row?.note ? `<br><span class="text-xs">Observação do mês: ${esc(c.row.note)}</span>` : ""}</p>` + fundBox;
 
     // Receitas
-    const revRows = c.revs
+    const revShown = fin.hideReceived ? c.revs.filter((r) => recvState(r) !== 2) : c.revs;
+    const hiddenN = c.revs.length - revShown.length;
+    const revRows = revShown
       .map(
         (r) => `<tr class="border-t border-slate-100 ${r.counted ? "" : "text-brand-slate bg-slate-50"}">
         <td class="${TD}">${esc(r.client)}${r.counted ? "" : notCountedBadge}${r.note ? `<div class="text-xs text-brand-slate">${esc(r.note)}</div>` : ""}</td>
@@ -411,12 +417,15 @@
         <td class="${TDR}"><button type="button" class="${BTN}" data-fin="edit-rev" data-id="${r.id}">editar</button></td></tr>`
       )
       .join("");
-    const revTable = c.revs.length
+    const revTable = c.revs.length && !revShown.length
+      ? emptyMsg("Todas as receitas deste mês já foram recebidas.") + tableWrap(`<tfoot><tr class="font-medium"><td class="${TD}">Total</td><td class="${TDR}">${money(c.billed)}</td><td class="${TDR}">${money(c.received)}</td><td class="${TDR} text-xs text-brand-slate font-normal">${hiddenN} recebida(s) oculta(s)</td></tr></tfoot>`)
+      : c.revs.length
       ? tableWrap(`<thead><tr><th class="${TH}">Cliente</th><th class="${THR}">Faturado</th><th class="${THR}">Recebido</th><th class="${THC}">NF enviada</th><th class="${THC}">Recebido</th><th></th></tr></thead>
         <tbody>${revRows}</tbody>
-        <tfoot><tr class="border-t-2 border-slate-200 font-medium"><td class="${TD}">Total</td><td class="${TDR}">${money(c.billed)}</td><td class="${TDR}">${money(c.received)}</td><td colspan="3" class="${TDR} text-xs text-brand-slate font-normal">A receber: ${money(r2(c.billed - c.received))}</td></tr></tfoot>`)
+        <tfoot><tr class="border-t-2 border-slate-200 font-medium"><td class="${TD}">Total</td><td class="${TDR}">${money(c.billed)}</td><td class="${TDR}">${money(c.received)}</td><td colspan="3" class="${TDR} text-xs text-brand-slate font-normal">A receber: ${money(r2(c.billed - c.received))}${hiddenN ? ` · ${hiddenN} recebida(s) oculta(s)` : ""}</td></tr></tfoot>`)
       : emptyMsg("Nenhuma receita lançada neste mês.");
-    const revSection = section("Receitas", `<button type="button" data-fin="new-rev" class="btn-primary">Nova receita</button>`, revTable);
+    const hideBtn = c.revs.length ? `<button type="button" data-fin="toggle-hide-recv" class="${BTN} mr-2">${fin.hideReceived ? "Mostrar recebidos" : "Ocultar recebidos"}</button>` : "";
+    const revSection = section("Receitas", hideBtn + `<button type="button" data-fin="new-rev" class="btn-primary">Nova receita</button>`, revTable);
 
     // Despesas agrupadas por tipo
     let expBody = "";
@@ -658,25 +667,30 @@
       ? tableWrap(`<thead><tr><th class="${TH}">Mês</th><th class="${TH}">Sócio</th><th class="${THR}">Valor</th><th class="${TH}">Pago em</th><th></th></tr></thead><tbody>${dRows}</tbody>`)
       : emptyMsg("Nenhuma distribuição lançada neste ano.");
 
-    const names = [...new Set(fin.reserves.map((r) => r.name))];
-    const rRows = fin.reserves
+    // Painel de reservas: uma linha por subconta, com o último saldo informado (sem lançamento de entrada/retirada).
+    const latest = new Map();
+    for (const r of fin.reservesAll) {
+      const cur = latest.get(r.name);
+      if (!cur || String(r.month) > String(cur.month) || (String(r.month) === String(cur.month) && r.id > cur.id)) latest.set(r.name, r);
+    }
+    const panelRows = [...latest.values()];
+    const rRows = panelRows
       .map(
-        (r) => `<tr class="border-t border-slate-100"><td class="${TD}">${MONTHS[monthOf(r.month) - 1]}</td><td class="${TD}">${esc(r.name)}${r.note ? `<div class="text-xs text-brand-slate">${esc(r.note)}</div>` : ""}</td>
-        <td class="${TDR} ${signCls(r.amount)}">${money(r.amount)}</td><td class="${TDR}"><button type="button" class="${BTN}" data-fin="edit-res" data-id="${r.id}">editar</button></td></tr>`
+        (r) => `<tr class="border-t border-slate-100"><td class="${TD}">${esc(r.name)}${r.note ? `<div class="text-xs text-brand-slate">${esc(r.note)}</div>` : ""}</td>
+        <td class="${TDR} font-medium ${signCls(r.amount)}">${money(r.amount)}</td>
+        <td class="${TD} text-xs text-brand-slate whitespace-nowrap">${MONTHS[monthOf(r.month) - 1]}/${String(r.month).slice(0, 4)}</td>
+        <td class="${TDR}"><button type="button" class="${BTN}" data-fin="edit-res" data-id="${r.id}">editar</button></td></tr>`
       )
       .join("");
-    const rTotals = names
-      .map((n) => `<tr class="border-t border-slate-100"><td class="${TD}">${esc(n)}</td><td class="${TDR} font-medium">${money(sum(fin.reserves.filter((r) => r.name === n), (r) => r.amount))}</td></tr>`)
-      .join("");
-    const rTable = fin.reserves.length
-      ? `<div class="grid lg:grid-cols-2 gap-6">
-          <div>${tableWrap(`<thead><tr><th class="${TH}">Mês</th><th class="${TH}">Reserva</th><th class="${THR}">Valor</th><th></th></tr></thead><tbody>${rRows}</tbody>`)}</div>
-          <div><p class="text-xs font-medium text-brand-slate mb-1">Total no ano por reserva</p>${tableWrap(`<tbody>${rTotals}</tbody>`)}</div></div>`
-      : emptyMsg("Nenhuma reserva lançada neste ano.");
+    const rTable = panelRows.length
+      ? tableWrap(`<thead><tr><th class="${TH}">Subconta</th><th class="${THR}">Saldo</th><th class="${TH}">Saldo de</th><th></th></tr></thead><tbody>${rRows}</tbody>
+          <tfoot><tr class="border-t-2 border-slate-200 font-medium"><td class="${TD}">Total</td><td class="${TDR}">${money(sum(panelRows, (r) => r.amount))}</td><td></td><td></td></tr></tfoot>`) +
+        `<p class="text-xs text-brand-slate mt-2">Painel de saldos: cada subconta mostra o último saldo informado. Não há lançamento de entrada ou retirada; para atualizar, use “editar”.</p>`
+      : emptyMsg("Nenhuma subconta cadastrada. Use “Nova subconta”.");
 
     return section(`Lucro e distribuições em ${fin.year}`, "", summary + `<p class="text-xs text-brand-slate mt-2">Lucro = recebido − imposto − despesas executadas (veja “Resultados do ano”).</p>`) +
       section("Distribuições lançadas", `<button type="button" data-fin="new-dist" class="btn-primary">Nova distribuição</button>`, dTable) +
-      section("Reservas e provisionamentos", `<button type="button" data-fin="new-res" class="btn-primary">Nova reserva</button>`, rTable);
+      section("Reservas e provisionamentos", `<button type="button" data-fin="new-res" class="btn-primary">Nova subconta</button>`, rTable);
   }
 
   // --------------------------------------------------------------------------
@@ -730,6 +744,11 @@
   const checkInput = (id, checked, label) => `<label class="flex items-center gap-2 text-sm text-brand-navy mt-5"><input id="${id}" type="checkbox" ${checked ? "checked" : ""} /> ${label}</label>`;
   const textArea = (id, val, max = 1000) => `<textarea id="${id}" rows="2" maxlength="${max}" class="${INPUT} w-full mt-1">${esc(val ?? "")}</textarea>`;
   const monthOptions = () => MONTHS.map((n, i) => [monthIso(fin.year, i + 1), `${n} de ${fin.year}`]);
+  // Painel de reservas: se o saldo é de outro ano, mantém o mês original na lista (senão a edição trocaria o mês sem avisar).
+  const resMonthOptions = (cur) => {
+    const o = monthOptions();
+    return cur && !o.some(([v]) => String(v) === String(cur)) ? [[cur, `${MONTHS[monthOf(cur) - 1]} de ${String(cur).slice(0, 4)}`], ...o] : o;
+  };
 
   function modalHtml() {
     const md = fin.modal;
@@ -807,13 +826,13 @@
         break;
       }
       case "res": {
-        const r = isNew ? { month: monthIso(fin.year, fin.month) } : fin.reserves.find((x) => x.id === id) || {};
-        title = isNew ? "Nova reserva" : "Editar reserva";
-        canDelete = !isNew;
+        const r = isNew ? { month: monthIso(fin.year, fin.month) } : fin.reserves.find((x) => x.id === id) || fin.reservesAll.find((x) => x.id === id) || {};
+        title = isNew ? "Nova subconta" : "Editar subconta";
+        canDelete = false;
         inner = `<div class="grid sm:grid-cols-2 gap-3">
-          ${fld("Mês", selectInput("f-month", monthOptions(), r.month))}
-          ${fld("Nome da reserva", text("f-name", r.name, 120, "Ex.: Fundo de reserva escritório"))}
-          ${fld("Valor (R$, pode ser negativo para retirada)", moneyInput("f-amount", r.amount))}
+          ${fld("Saldo referente ao mês", selectInput("f-month", resMonthOptions(r.month), r.month))}
+          ${fld("Nome da subconta", text("f-name", r.name, 120, "Ex.: Fundo de reserva escritório"))}
+          ${fld("Saldo (R$)", moneyInput("f-amount", r.amount))}
           </div>${fld("Observação (opcional)", textArea("f-note", r.note), "mt-3")}`;
         break;
       }
@@ -1066,7 +1085,7 @@
       }
       case "res": {
         const name = fval("f-name");
-        if (!name) return fail("Informe o nome da reserva.");
+        if (!name) return fail("Informe o nome da subconta.");
         const a = readMoney("f-amount", "O valor", { required: true });
         if (a.err) return fail(a.err);
         return { table: "fin_reserves", row: { month: fval("f-month"), name, amount: a.v, note: fval("f-note") || null } };
@@ -1324,6 +1343,7 @@
         case "month-prev": setMonth(fin.month - 1); break;
         case "month-next": setMonth(fin.month + 1); break;
         case "kind": fin.kind = t.dataset.kind; renderBody(); break;
+        case "toggle-hide-recv": fin.hideReceived = !fin.hideReceived; renderBody(); break;
         case "new-rev": openModal("rev"); break;
         case "edit-rev": openModal("rev", id); break;
         case "new-exp": openModal("exp"); break;
