@@ -1986,3 +1986,643 @@ begin
   return new;
 end;
 $$;
+
+-- ============================================================================
+-- 38 a 51. NEMO — processos e casos, agenda, kanban, timesheet, comentários e
+--          avisos por e-mail (estrutura consolidada em produção)
+-- ----------------------------------------------------------------------------
+-- O Nemo nasceu num ambiente de teste (esquema "teste") e foi promovido para o
+-- esquema "public" em 05/12/2026. Este bloco reúne, já na forma final de
+-- produção, o que antes eram as seções 38 (processos e casos), 39 (atividades e
+-- timesheet), 40 e 41 (agenda), 42 e 43 (kanban), 44 a 46 e 50 a 51 (timesheet:
+-- tipos, metas, feriados, isenções, fechamento do mês e clientes por hora),
+-- 47 (aviso de atividade delegada), 48 (comentários com @menção) e 49 (aviso de
+-- aniversário). Foi gerado a partir do próprio banco e conferido contra ele.
+-- Só estrutura: nenhum dado de cliente, valor de hora ou segredo fica no
+-- repositório público. Dados iniciais (quadros do kanban, tipos de lançamento,
+-- feriados, clientes por hora) são cadastrados direto no sistema.
+-- Obs.: timesheet_hourly_clients.finance_name é o nome da linha da receita do
+-- cliente no Financeiro (usado pelo botão "Faturar mês").
+-- nemo_cron_token guarda a senha interna dos avisos agendados; o valor nunca
+-- entra aqui (cada ambiente cria o seu). Avisos: Edge Functions daily-digest-email
+-- (desligado), birthday-email, activity-delegation-email e activity-comment-email.
+-- (Depois de 30/10/2026 tabelas novas precisam de GRANT explícito; ver seção 20.)
+-- ============================================================================
+
+-- ---------------------------------------------------------------------------
+-- Tabelas
+-- ---------------------------------------------------------------------------
+create table if not exists public.folders (
+  id uuid default gen_random_uuid() not null,
+  name text not null,
+  created_at timestamp with time zone default now() not null,
+  constraint folders_pkey primary key (id)
+);
+
+create table if not exists public.action_types (
+  id uuid default gen_random_uuid() not null,
+  name text not null,
+  created_at timestamp with time zone default now() not null,
+  constraint action_types_pkey primary key (id)
+);
+
+create table if not exists public.subject_types (
+  id uuid default gen_random_uuid() not null,
+  name text not null,
+  created_at timestamp with time zone default now() not null,
+  constraint subject_types_pkey primary key (id)
+);
+
+create table if not exists public.processes (
+  id bigint generated always as identity not null,
+  cnj_number text,
+  title text not null,
+  client_name text,
+  folder text,
+  action_type text,
+  court text,
+  instance text,
+  status text default 'ativo'::text not null,
+  responsible_id uuid,
+  cause_value numeric(16,2),
+  distributed_on date,
+  last_movement_on date,
+  notes text,
+  astrea_ref text,
+  created_by uuid default auth.uid(),
+  created_at timestamp with time zone default now() not null,
+  updated_at timestamp with time zone default now() not null,
+  kind text default 'processo'::text not null,
+  folder_id uuid,
+  subject text,
+  constraint processes_action_type_check CHECK (((action_type IS NULL) OR (char_length(action_type) <= 200))),
+  constraint processes_astrea_ref_check CHECK (((astrea_ref IS NULL) OR (char_length(astrea_ref) <= 80))),
+  constraint processes_cause_value_check CHECK (((cause_value IS NULL) OR ((cause_value >= (0)::numeric) AND (cause_value < ('100000000000'::bigint)::numeric)))),
+  constraint processes_client_name_check CHECK (((client_name IS NULL) OR (char_length(client_name) <= 200))),
+  constraint processes_cnj_number_check CHECK (((cnj_number IS NULL) OR ((char_length(cnj_number) >= 5) AND (char_length(cnj_number) <= 40)))),
+  constraint processes_court_check CHECK (((court IS NULL) OR (char_length(court) <= 300))),
+  constraint processes_folder_check CHECK (((folder IS NULL) OR (char_length(folder) <= 200))),
+  constraint processes_instance_check CHECK (((instance IS NULL) OR (char_length(instance) <= 40))),
+  constraint processes_kind_check CHECK ((kind = ANY (ARRAY['processo'::text, 'caso'::text]))),
+  constraint processes_notes_check CHECK (((notes IS NULL) OR (char_length(notes) <= 5000))),
+  constraint processes_status_check CHECK ((status = ANY (ARRAY['ativo'::text, 'suspenso'::text, 'arquivado'::text, 'encerrado'::text]))),
+  constraint processes_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 300))),
+  constraint processes_pkey primary key (id)
+);
+
+create table if not exists public.process_parties (
+  id bigint generated always as identity not null,
+  process_id bigint not null,
+  name text not null,
+  role text,
+  is_client boolean default false not null,
+  created_at timestamp with time zone default now() not null,
+  constraint process_parties_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 300))),
+  constraint process_parties_role_check CHECK (((role IS NULL) OR (char_length(role) <= 80))),
+  constraint process_parties_pkey primary key (id)
+);
+
+create table if not exists public.process_history (
+  id bigint generated always as identity not null,
+  process_id bigint not null,
+  occurred_on date default CURRENT_DATE not null,
+  kind text default 'andamento'::text not null,
+  body text not null,
+  created_by uuid default auth.uid(),
+  created_at timestamp with time zone default now() not null,
+  degree text,
+  constraint process_history_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 10000))),
+  constraint process_history_degree_check CHECK (((degree IS NULL) OR (char_length(degree) <= 200))),
+  constraint process_history_kind_check CHECK ((kind = ANY (ARRAY['andamento'::text, 'nota'::text, 'publicacao'::text, 'atividade'::text]))),
+  constraint process_history_pkey primary key (id)
+);
+
+create table if not exists public.proc_audit_log (
+  id bigint generated always as identity not null,
+  table_name text not null,
+  row_id text,
+  action text not null,
+  old_data jsonb,
+  new_data jsonb,
+  changed_by uuid,
+  changed_at timestamp with time zone default now() not null,
+  constraint proc_audit_log_pkey primary key (id)
+);
+
+create table if not exists public.kanban_boards (
+  id uuid default gen_random_uuid() not null,
+  slug text not null,
+  name text not null,
+  "position" integer default 0 not null,
+  created_at timestamp with time zone default now() not null,
+  constraint kanban_boards_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 100))),
+  constraint kanban_boards_pkey primary key (id),
+  constraint kanban_boards_slug_key UNIQUE (slug)
+);
+
+create table if not exists public.kanban_columns (
+  id uuid default gen_random_uuid() not null,
+  board_id uuid not null,
+  name text not null,
+  "position" integer default 0 not null,
+  is_done boolean default false not null,
+  created_at timestamp with time zone default now() not null,
+  constraint kanban_columns_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 100))),
+  constraint kanban_columns_pkey primary key (id)
+);
+
+create table if not exists public.process_activities (
+  id bigint generated always as identity not null,
+  process_id bigint,
+  kind text default 'tarefa'::text not null,
+  title text not null,
+  due_date date not null,
+  due_time time without time zone,
+  alert_days integer default 0 not null,
+  location text,
+  status text default 'a_fazer'::text not null,
+  responsible_id uuid,
+  participants uuid[] default '{}'::uuid[] not null,
+  notes text,
+  completed_at timestamp with time zone,
+  completed_by uuid,
+  created_by uuid default auth.uid(),
+  created_at timestamp with time zone default now() not null,
+  updated_at timestamp with time zone default now() not null,
+  priority text,
+  end_date date,
+  end_time time without time zone,
+  tags text[] default '{}'::text[] not null,
+  responsible_label text,
+  context_label text,
+  astrea_ref text,
+  kanban_column_id uuid,
+  kanban_pos double precision,
+  delegation_notified_to text,
+  constraint process_activities_alert_days_check CHECK (((alert_days >= 0) AND (alert_days <= 365))),
+  constraint process_activities_end_chk CHECK (((end_date IS NULL) OR (end_date >= due_date))),
+  constraint process_activities_kind_check CHECK ((kind = ANY (ARRAY['tarefa'::text, 'evento'::text, 'prazo'::text, 'audiencia'::text]))),
+  constraint process_activities_location_check CHECK (((location IS NULL) OR (char_length(location) <= 300))),
+  constraint process_activities_notes_check CHECK (((notes IS NULL) OR (char_length(notes) <= 5000))),
+  constraint process_activities_priority_chk CHECK (((priority IS NULL) OR (priority = ANY (ARRAY['baixa'::text, 'media'::text, 'alta'::text])))),
+  constraint process_activities_status_check CHECK ((status = ANY (ARRAY['a_fazer'::text, 'em_andamento'::text, 'concluida'::text, 'cancelada'::text]))),
+  constraint process_activities_title_len CHECK (((char_length(title) >= 1) AND (char_length(title) <= 1000))),
+  constraint process_activities_pkey primary key (id)
+);
+
+create table if not exists public.process_timesheets (
+  id bigint generated always as identity not null,
+  process_id bigint,
+  work_date date default CURRENT_DATE not null,
+  minutes integer not null,
+  kind text,
+  description text not null,
+  user_id uuid default auth.uid(),
+  created_by uuid default auth.uid(),
+  created_at timestamp with time zone default now() not null,
+  type_id uuid,
+  status text default 'lancado'::text not null,
+  amount numeric(12,2),
+  context_label text,
+  astrea_ref text,
+  constraint process_timesheets_description_check CHECK (((char_length(description) >= 1) AND (char_length(description) <= 1000))),
+  constraint process_timesheets_kind_check CHECK (((kind IS NULL) OR (char_length(kind) <= 80))),
+  constraint process_timesheets_minutes_check CHECK (((minutes >= 1) AND (minutes <= 1440))),
+  constraint process_timesheets_status_check CHECK ((status = ANY (ARRAY['lancado'::text, 'faturado'::text, 'faturado_recebido'::text]))),
+  constraint process_timesheets_pkey primary key (id)
+);
+
+create table if not exists public.activity_comments (
+  id bigint generated always as identity not null,
+  activity_id bigint not null,
+  author_id uuid default auth.uid(),
+  body text not null,
+  mentions uuid[] default '{}'::uuid[] not null,
+  mention_notified_at timestamp with time zone,
+  created_at timestamp with time zone default now() not null,
+  constraint activity_comments_body_check CHECK (((char_length(btrim(body)) >= 1) AND (char_length(btrim(body)) <= 4000))),
+  constraint activity_comments_pkey primary key (id)
+);
+
+create table if not exists public.timesheet_types (
+  id uuid default gen_random_uuid() not null,
+  name text not null,
+  hourly_rate numeric(12,2) default 0 not null,
+  billable boolean default true not null,
+  active boolean default true not null,
+  "position" integer default 0 not null,
+  created_at timestamp with time zone default now() not null,
+  folder_id uuid,
+  constraint timesheet_types_hourly_rate_check CHECK ((hourly_rate >= (0)::numeric)),
+  constraint timesheet_types_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 100))),
+  constraint timesheet_types_pkey primary key (id),
+  constraint timesheet_types_name_key UNIQUE (name)
+);
+
+create table if not exists public.timesheet_goals (
+  role text not null,
+  daily_minutes integer not null,
+  note text,
+  constraint timesheet_goals_daily_minutes_check CHECK (((daily_minutes >= 0) AND (daily_minutes <= 1440))),
+  constraint timesheet_goals_role_check CHECK ((role = ANY (ARRAY['advogado'::text, 'estagiario'::text]))),
+  constraint timesheet_goals_pkey primary key (role)
+);
+
+create table if not exists public.timesheet_holidays (
+  date date not null,
+  name text not null,
+  constraint timesheet_holidays_pkey primary key (date)
+);
+
+create table if not exists public.timesheet_exempt (
+  user_id uuid not null,
+  note text,
+  created_at timestamp with time zone default now() not null,
+  constraint timesheet_exempt_pkey primary key (user_id)
+);
+
+create table if not exists public.timesheet_closings (
+  id bigint generated always as identity not null,
+  month date not null,
+  client_key text not null,
+  client_label text not null,
+  minutes integer default 0 not null,
+  amount numeric(12,2) default 0 not null,
+  closed_by uuid,
+  closed_at timestamp with time zone default now() not null,
+  reopened_at timestamp with time zone,
+  constraint timesheet_closings_month_check CHECK ((EXTRACT(day FROM month) = (1)::numeric)),
+  constraint timesheet_closings_pkey primary key (id)
+);
+
+create table if not exists public.timesheet_hourly_clients (
+  client_key text not null,
+  client_label text not null,
+  created_at timestamp with time zone default now() not null,
+  finance_name text,
+  constraint timesheet_hourly_clients_pkey primary key (client_key)
+);
+
+create table if not exists public.birthday_email_log (
+  profile_id uuid not null,
+  sent_on date not null,
+  created_at timestamp with time zone default now() not null,
+  constraint birthday_email_log_pkey primary key (profile_id, sent_on)
+);
+
+create table if not exists public.nemo_cron_token (
+  id integer default 1 not null,
+  token text not null,
+  constraint nemo_cron_token_id_check CHECK ((id = 1)),
+  constraint nemo_cron_token_pkey primary key (id)
+);
+
+-- ---------------------------------------------------------------------------
+-- Chaves estrangeiras (idempotentes: se já existirem, são ignoradas)
+-- ---------------------------------------------------------------------------
+do $$ begin alter table public.processes add constraint processes_created_by_fkey foreign key (created_by) references profiles(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.processes add constraint processes_folder_id_fkey foreign key (folder_id) references folders(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.processes add constraint processes_responsible_id_fkey foreign key (responsible_id) references profiles(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_parties add constraint process_parties_process_id_fkey foreign key (process_id) references processes(id) on delete cascade; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_history add constraint process_history_created_by_fkey foreign key (created_by) references profiles(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_history add constraint process_history_process_id_fkey foreign key (process_id) references processes(id) on delete cascade; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.kanban_columns add constraint kanban_columns_board_id_fkey foreign key (board_id) references kanban_boards(id) on delete cascade; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_activities add constraint process_activities_completed_by_fkey foreign key (completed_by) references profiles(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_activities add constraint process_activities_created_by_fkey foreign key (created_by) references profiles(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_activities add constraint process_activities_kanban_column_id_fkey foreign key (kanban_column_id) references kanban_columns(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_activities add constraint process_activities_process_id_fkey foreign key (process_id) references processes(id) on delete cascade; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_activities add constraint process_activities_responsible_id_fkey foreign key (responsible_id) references profiles(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_timesheets add constraint process_timesheets_created_by_fkey foreign key (created_by) references profiles(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_timesheets add constraint process_timesheets_process_id_fkey foreign key (process_id) references processes(id) on delete cascade; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_timesheets add constraint process_timesheets_type_id_fkey foreign key (type_id) references timesheet_types(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.process_timesheets add constraint process_timesheets_user_id_fkey foreign key (user_id) references profiles(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.activity_comments add constraint activity_comments_activity_id_fkey foreign key (activity_id) references process_activities(id) on delete cascade; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.activity_comments add constraint activity_comments_author_id_fkey foreign key (author_id) references profiles(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.timesheet_types add constraint timesheet_types_folder_id_fkey foreign key (folder_id) references folders(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.timesheet_exempt add constraint timesheet_exempt_user_id_fkey foreign key (user_id) references profiles(id) on delete cascade; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.timesheet_closings add constraint timesheet_closings_closed_by_fkey foreign key (closed_by) references auth.users(id) on delete set null; exception when duplicate_object then null; end $$;
+do $$ begin alter table public.birthday_email_log add constraint birthday_email_log_profile_id_fkey foreign key (profile_id) references profiles(id) on delete cascade; exception when duplicate_object then null; end $$;
+
+-- ---------------------------------------------------------------------------
+-- Índices
+-- ---------------------------------------------------------------------------
+create unique index if not exists folders_name_key on public.folders (lower(name));
+create unique index if not exists action_types_name_key on public.action_types (lower(name));
+create unique index if not exists subject_types_name_key on public.subject_types (lower(name));
+create index if not exists processes_last_mov_idx on public.processes (last_movement_on desc nulls last);
+create index if not exists processes_responsible_idx on public.processes (responsible_id);
+create index if not exists processes_status_idx on public.processes (status);
+create unique index if not exists processes_astrea_uidx on public.processes (astrea_ref) where (astrea_ref is not null);
+create unique index if not exists processes_cnj_uidx on public.processes (cnj_number) where (cnj_number is not null);
+create index if not exists process_parties_process_idx on public.process_parties (process_id);
+create index if not exists process_history_process_idx on public.process_history (process_id, occurred_on desc);
+create index if not exists proc_audit_log_at_idx on public.proc_audit_log (changed_at desc);
+create index if not exists kanban_columns_board_idx on public.kanban_columns (board_id, "position");
+create index if not exists process_activities_kanban_idx on public.process_activities (kanban_column_id, kanban_pos) where (kanban_column_id is not null);
+create index if not exists process_activities_open_idx on public.process_activities (due_date) where (status = any (array['a_fazer'::text, 'em_andamento'::text]));
+create index if not exists process_activities_process_idx on public.process_activities (process_id, due_date);
+create index if not exists process_activities_resp_idx on public.process_activities (responsible_id);
+create unique index if not exists process_activities_astrea_ref_uidx on public.process_activities (astrea_ref) where (astrea_ref is not null);
+create index if not exists process_timesheets_date_idx on public.process_timesheets (work_date, user_id);
+create index if not exists process_timesheets_process_idx on public.process_timesheets (process_id, work_date desc);
+create index if not exists process_timesheets_user_idx on public.process_timesheets (user_id, work_date desc);
+create unique index if not exists process_timesheets_astrea_ref_uq on public.process_timesheets (astrea_ref) where (astrea_ref is not null);
+create index if not exists activity_comments_act_idx on public.activity_comments (activity_id, created_at);
+create unique index if not exists timesheet_closings_open_uq on public.timesheet_closings (month, client_key) where (reopened_at is null);
+
+-- ---------------------------------------------------------------------------
+-- Funções (gatilhos e verificação de administrador)
+-- ---------------------------------------------------------------------------
+create or replace function public.proc_audit_row()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    insert into public.proc_audit_log (table_name, row_id, action, old_data, changed_by)
+    values (tg_table_name, to_jsonb(old)->>'id', tg_op, to_jsonb(old), auth.uid());
+    return old;
+  elsif tg_op = 'UPDATE' then
+    insert into public.proc_audit_log (table_name, row_id, action, old_data, new_data, changed_by)
+    values (tg_table_name, to_jsonb(new)->>'id', tg_op, to_jsonb(old), to_jsonb(new), auth.uid());
+    return new;
+  else
+    insert into public.proc_audit_log (table_name, row_id, action, new_data, changed_by)
+    values (tg_table_name, to_jsonb(new)->>'id', tg_op, to_jsonb(new), auth.uid());
+    return new;
+  end if;
+end;
+$$;
+
+-- Carimba "atualizado em" e impede que quem não é administrador troque o responsável
+-- (na criação, a pessoa comum só pode se pôr como responsável ou deixar em branco).
+-- Alterações feitas direto no SQL Editor (sem usuário autenticado) passam livres.
+create or replace function public.processes_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  actor_is_admin boolean := false;
+begin
+  if tg_op = 'UPDATE' then
+    new.updated_at := now();
+  end if;
+  if auth.role() is distinct from 'authenticated' then
+    return new;
+  end if;
+  select coalesce(p.is_admin, false) into actor_is_admin from public.profiles p where p.id = auth.uid();
+  if not actor_is_admin then
+    if tg_op = 'UPDATE' then
+      new.responsible_id := old.responsible_id;
+    elsif new.responsible_id is not null and new.responsible_id is distinct from auth.uid() then
+      new.responsible_id := auth.uid();
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.touch_updated_at()
+returns trigger language plpgsql set search_path to 'public' as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+-- valor = tempo x valor/hora do tipo, quando não vier informado
+create or replace function public.timesheet_amount()
+returns trigger language plpgsql set search_path to 'public' as $$
+declare v_rate numeric;
+begin
+  if new.type_id is not null and (new.amount is null or (tg_op = 'UPDATE' and (new.minutes is distinct from old.minutes or new.type_id is distinct from old.type_id) and new.amount is not distinct from old.amount)) then
+    select hourly_rate into v_rate from public.timesheet_types where id = new.type_id;
+    if v_rate is not null then new.amount := round(new.minutes / 60.0 * v_rate, 2); end if;
+  end if;
+  return new;
+end $$;
+
+-- mantém a coluna do Kanban e a situação da atividade coerentes
+create or replace function public.kanban_sync()
+returns trigger language plpgsql set search_path to 'public' as $$
+declare v_board uuid; v_done boolean; v_target uuid;
+begin
+  if new.kanban_column_id is not null and new.kanban_column_id is distinct from old.kanban_column_id then
+    -- moveu o cartão: para "Concluído" conclui; saindo de "Concluído" reabre
+    select is_done into v_done from public.kanban_columns where id = new.kanban_column_id;
+    if v_done and new.status in ('a_fazer','em_andamento') then
+      new.status := 'concluida'; new.completed_at := coalesce(new.completed_at, now()); new.completed_by := coalesce(new.completed_by, auth.uid());
+    elsif not v_done and new.status = 'concluida' then
+      new.status := 'a_fazer'; new.completed_at := null; new.completed_by := null;
+    end if;
+  elsif new.kanban_column_id is not null and new.status is distinct from old.status then
+    -- mudou a situação: o cartão acompanha (concluída -> coluna Concluído; reaberta -> coluna A Fazer)
+    select board_id, is_done into v_board, v_done from public.kanban_columns where id = new.kanban_column_id;
+    if new.status = 'concluida' and not v_done then
+      select id into v_target from public.kanban_columns where board_id = v_board and is_done order by position limit 1;
+    elsif new.status in ('a_fazer','em_andamento') and v_done then
+      select id into v_target from public.kanban_columns where board_id = v_board and not is_done order by (name like 'A Fazer%') desc, position limit 1;
+    end if;
+    if v_target is not null then new.kanban_column_id := v_target; end if;
+  end if;
+  return new;
+end $$;
+
+-- administrador do Nemo (usada nas regras de acesso abaixo)
+create or replace function public.nemo_is_admin()
+returns boolean language sql stable security definer set search_path to 'public' as $$
+  select coalesce((select is_admin from public.profiles where id = auth.uid()), false)
+$$;
+
+revoke execute on function public.proc_audit_row() from public, anon, authenticated;
+revoke execute on function public.processes_guard() from public, anon, authenticated;
+revoke execute on function public.touch_updated_at() from public, anon, authenticated;
+revoke execute on function public.timesheet_amount() from public, anon, authenticated;
+revoke execute on function public.kanban_sync() from public, anon, authenticated;
+revoke execute on function public.nemo_is_admin() from public, anon;
+grant execute on function public.nemo_is_admin() to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Gatilhos
+-- ---------------------------------------------------------------------------
+drop trigger if exists trg_processes_audit on public.processes;
+create trigger trg_processes_audit after insert or delete or update on public.processes for each row execute function proc_audit_row();
+drop trigger if exists trg_processes_guard on public.processes;
+create trigger trg_processes_guard before insert or update on public.processes for each row execute function processes_guard();
+drop trigger if exists trg_process_parties_audit on public.process_parties;
+create trigger trg_process_parties_audit after insert or delete or update on public.process_parties for each row execute function proc_audit_row();
+drop trigger if exists trg_process_history_audit on public.process_history;
+create trigger trg_process_history_audit after insert or delete or update on public.process_history for each row execute function proc_audit_row();
+drop trigger if exists process_activities_kanban_sync on public.process_activities;
+create trigger process_activities_kanban_sync before update on public.process_activities for each row execute function kanban_sync();
+drop trigger if exists trg_process_activities_audit on public.process_activities;
+create trigger trg_process_activities_audit after insert or delete or update on public.process_activities for each row execute function proc_audit_row();
+drop trigger if exists trg_process_activities_touch on public.process_activities;
+create trigger trg_process_activities_touch before update on public.process_activities for each row execute function touch_updated_at();
+drop trigger if exists trg_process_timesheets_audit on public.process_timesheets;
+create trigger trg_process_timesheets_audit after insert or delete or update on public.process_timesheets for each row execute function proc_audit_row();
+drop trigger if exists trg_timesheet_amount on public.process_timesheets;
+create trigger trg_timesheet_amount before insert or update on public.process_timesheets for each row execute function timesheet_amount();
+
+-- ---------------------------------------------------------------------------
+-- Segurança por linha (RLS) e permissões
+-- Equipe toda vê e edita; só administradores apagam processos, mexem em tipos,
+-- metas, feriados, isenções, fechamentos e clientes por hora, e leem o registro
+-- de alterações. Comentários: cada pessoa apaga os seus (administrador apaga qualquer um).
+-- birthday_email_log e nemo_cron_token não têm política: só service_role acessa.
+-- ---------------------------------------------------------------------------
+alter table public.folders enable row level security;
+alter table public.action_types enable row level security;
+alter table public.subject_types enable row level security;
+alter table public.processes enable row level security;
+alter table public.process_parties enable row level security;
+alter table public.process_history enable row level security;
+alter table public.proc_audit_log enable row level security;
+alter table public.kanban_boards enable row level security;
+alter table public.kanban_columns enable row level security;
+alter table public.process_activities enable row level security;
+alter table public.process_timesheets enable row level security;
+alter table public.activity_comments enable row level security;
+alter table public.timesheet_types enable row level security;
+alter table public.timesheet_goals enable row level security;
+alter table public.timesheet_holidays enable row level security;
+alter table public.timesheet_exempt enable row level security;
+alter table public.timesheet_closings enable row level security;
+alter table public.timesheet_hourly_clients enable row level security;
+alter table public.birthday_email_log enable row level security;
+alter table public.nemo_cron_token enable row level security;
+
+drop policy if exists team_all on public.folders;
+create policy team_all on public.folders for all to authenticated
+  using (true)
+  with check (true);
+drop policy if exists team_all on public.action_types;
+create policy team_all on public.action_types for all to authenticated
+  using (true)
+  with check (true);
+drop policy if exists team_all on public.subject_types;
+create policy team_all on public.subject_types for all to authenticated
+  using (true)
+  with check (true);
+drop policy if exists team_all on public.process_parties;
+create policy team_all on public.process_parties for all to authenticated
+  using (true)
+  with check (true);
+drop policy if exists team_all on public.process_history;
+create policy team_all on public.process_history for all to authenticated
+  using (true)
+  with check (true);
+drop policy if exists team_all on public.kanban_boards;
+create policy team_all on public.kanban_boards for all to authenticated
+  using (true)
+  with check (true);
+drop policy if exists team_all on public.kanban_columns;
+create policy team_all on public.kanban_columns for all to authenticated
+  using (true)
+  with check (true);
+drop policy if exists team_all on public.process_activities;
+create policy team_all on public.process_activities for all to authenticated
+  using (true)
+  with check (true);
+drop policy if exists team_all on public.process_timesheets;
+create policy team_all on public.process_timesheets for all to authenticated
+  using (true)
+  with check (true);
+drop policy if exists team_select on public.processes;
+create policy team_select on public.processes for select to authenticated
+  using (true);
+drop policy if exists team_insert on public.processes;
+create policy team_insert on public.processes for insert to authenticated
+  with check (true);
+drop policy if exists team_update on public.processes;
+create policy team_update on public.processes for update to authenticated
+  using (true)
+  with check (true);
+drop policy if exists admin_delete on public.processes;
+create policy admin_delete on public.processes for delete to authenticated
+  using (nemo_is_admin());
+drop policy if exists admin_select on public.proc_audit_log;
+create policy admin_select on public.proc_audit_log for select to authenticated
+  using (nemo_is_admin());
+drop policy if exists team_select on public.activity_comments;
+create policy team_select on public.activity_comments for select to authenticated
+  using (true);
+drop policy if exists own_insert on public.activity_comments;
+create policy own_insert on public.activity_comments for insert to authenticated
+  with check ((author_id = auth.uid()));
+drop policy if exists own_delete on public.activity_comments;
+create policy own_delete on public.activity_comments for delete to authenticated
+  using (((author_id = auth.uid()) OR nemo_is_admin()));
+drop policy if exists team_select on public.timesheet_types;
+create policy team_select on public.timesheet_types for select to authenticated
+  using (true);
+drop policy if exists admin_write on public.timesheet_types;
+create policy admin_write on public.timesheet_types for all to authenticated
+  using (nemo_is_admin())
+  with check (nemo_is_admin());
+drop policy if exists team_select on public.timesheet_goals;
+create policy team_select on public.timesheet_goals for select to authenticated
+  using (true);
+drop policy if exists admin_write on public.timesheet_goals;
+create policy admin_write on public.timesheet_goals for all to authenticated
+  using (nemo_is_admin())
+  with check (nemo_is_admin());
+drop policy if exists team_select on public.timesheet_holidays;
+create policy team_select on public.timesheet_holidays for select to authenticated
+  using (true);
+drop policy if exists admin_write on public.timesheet_holidays;
+create policy admin_write on public.timesheet_holidays for all to authenticated
+  using (nemo_is_admin())
+  with check (nemo_is_admin());
+drop policy if exists team_select on public.timesheet_exempt;
+create policy team_select on public.timesheet_exempt for select to authenticated
+  using (true);
+drop policy if exists admin_write on public.timesheet_exempt;
+create policy admin_write on public.timesheet_exempt for all to authenticated
+  using (nemo_is_admin())
+  with check (nemo_is_admin());
+drop policy if exists team_select on public.timesheet_closings;
+create policy team_select on public.timesheet_closings for select to authenticated
+  using (true);
+drop policy if exists admin_write on public.timesheet_closings;
+create policy admin_write on public.timesheet_closings for all to authenticated
+  using (nemo_is_admin())
+  with check (nemo_is_admin());
+drop policy if exists team_select on public.timesheet_hourly_clients;
+create policy team_select on public.timesheet_hourly_clients for select to authenticated
+  using (true);
+drop policy if exists admin_write on public.timesheet_hourly_clients;
+create policy admin_write on public.timesheet_hourly_clients for all to authenticated
+  using (nemo_is_admin())
+  with check (nemo_is_admin());
+
+grant select, insert, update, delete on table public.folders to authenticated;
+grant select, insert, update, delete on table public.action_types to authenticated;
+grant select, insert, update, delete on table public.subject_types to authenticated;
+grant select, insert, update, delete on table public.process_parties to authenticated;
+grant select, insert, update, delete on table public.process_history to authenticated;
+grant select, insert, update, delete on table public.kanban_boards to authenticated;
+grant select, insert, update, delete on table public.kanban_columns to authenticated;
+grant select, insert, update, delete on table public.process_activities to authenticated;
+grant select, insert, update, delete on table public.process_timesheets to authenticated;
+grant select, insert, update, delete on table public.processes to authenticated;
+grant select, insert, update, delete on table public.timesheet_types to authenticated;
+grant select, insert, update, delete on table public.timesheet_goals to authenticated;
+grant select, insert, update, delete on table public.timesheet_holidays to authenticated;
+grant select, insert, update, delete on table public.timesheet_exempt to authenticated;
+grant select, insert, update, delete on table public.timesheet_closings to authenticated;
+grant select, insert, update, delete on table public.timesheet_hourly_clients to authenticated;
+grant select on table public.proc_audit_log to authenticated;
+grant select, insert, delete on table public.activity_comments to authenticated;
+
+-- Funções de e-mail (service_role): só o necessário
+grant select, update on table public.process_activities to service_role;
+grant select on table public.processes to service_role;
+grant select on table public.activity_comments to service_role;
+grant update (mention_notified_at) on table public.activity_comments to service_role;
+grant select, insert, delete on table public.birthday_email_log to service_role;
+grant select on table public.nemo_cron_token to service_role;
