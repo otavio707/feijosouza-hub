@@ -2593,8 +2593,10 @@
     };
     const actionCell = (g, i) => {
       if (f.confirm && f.confirm.i === i) {
-        const what = f.confirm.kind === "fat" ? `Marcar ${g.ids.lancado.length} lançamento(s) (${money(g.amt.lancado)}) como faturados?` : `Voltar ${g.ids.faturado.length} lançamento(s) faturados para “lançado”?`;
-        return `<span class="block text-xs text-brand-slate mb-1">${esc(what)}</span><button type="button" data-tsv-ok="${i}" class="btn-primary text-xs px-3 py-1" ${f.busy ? "disabled" : ""}>Confirmar</button> <button type="button" data-tsv-cancel="1" class="text-xs underline text-brand-slate ml-1">Cancelar</button>`;
+        const what = f.confirm.kind === "fat"
+          ? `Marcar ${g.ids.lancado.length} lançamento(s) (${money(g.amt.lancado)}) como faturados e lançar a receita no Financeiro? ${finRevPlanText(g, f.confirm.fin)}`
+          : `Voltar ${g.ids.faturado.length} lançamento(s) faturados para “lançado” e tirar a receita do Financeiro (se ainda não houve recebimento)?`;
+        return `<span class="block text-xs text-brand-slate mb-1">${esc(what)}</span><button type="button" data-tsv-ok="${i}" class="btn-primary text-xs px-3 py-1" ${f.busy || (f.confirm.kind === "fat" && !f.confirm.fin) ? "disabled" : ""}>Confirmar</button> <button type="button" data-tsv-cancel="1" class="text-xs underline text-brand-slate ml-1">Cancelar</button>`;
       }
       const btns = [];
       if (g.ids.lancado.length) btns.push(`<button type="button" data-tsv-fat="${i}" class="btn-primary text-xs px-3 py-1">Faturar mês</button>`);
@@ -2635,7 +2637,7 @@
       </div>
       <div class="card overflow-x-auto mb-4">
         <h3 class="font-heading text-base font-semibold text-brand-navy mb-1">Fechamento do mês por cliente</h3>
-        <p class="text-xs text-brand-slate mb-3">Só entram horas de tipos cobráveis. “Faturar mês” marca as horas do cliente como faturadas. O lançamento da receita no Financeiro continua sendo feito à mão.</p>
+        <p class="text-xs text-brand-slate mb-3">Só entram horas de tipos cobráveis. “Faturar mês” marca as horas do cliente como faturadas e lança a receita no Financeiro, no mês seguinte, como “Cliente - horas”. Se o cliente já tiver essa linha zerada no mês, ela é preenchida. “Desfazer” tira a receita de volta, desde que ainda não tenha recebimento.</p>
         <table class="w-full min-w-[760px] text-sm text-left"><thead><tr class="text-xs uppercase text-brand-mist"><th class="pb-2 pr-3">Cliente</th><th class="pb-2 pr-3">Contrato</th><th class="pb-2 pr-3 text-right">Horas</th><th class="pb-2 pr-3 text-right">Valor</th><th class="pb-2 pr-3">Situação</th><th class="pb-2"></th></tr></thead><tbody>${rows}</tbody></table>
       </div>
       <div class="card mb-4">
@@ -2656,6 +2658,73 @@
     ? `<span class="inline-flex gap-1 sm:ml-2">${[["lanc", "Lançamentos"], ["fech", "Fechamento do mês"]].map(([k, l]) => `<button type="button" data-tsv-view="${k}" class="px-3 py-1.5 text-sm rounded-full border ${tsv.view === k ? "border-brand-navy bg-brand-navy text-white" : "border-slate-200 bg-white hover:bg-slate-100"}">${l}</button>`).join("")}</span>`
     : "";
 
+  // ---- Receita no Financeiro (tabela fin_revenues) ----
+  // Entra no mês seguinte ao das horas, com o nome "Cliente - horas". Linha existente do cliente com faturado zerado é preenchida.
+  const finRevMonthDate = () => new Date(tsv.y, tsv.m + 1, 1);
+  const finRevMonthIso = () => toISODate(finRevMonthDate());
+  const finRevMonthLabel = () => { const d = finRevMonthDate(); return `${MONTH_NAMES[d.getMonth()].toLowerCase()}/${d.getFullYear()}`; };
+  const finRevName = (label) => `${String(label).trim()} - horas`;
+  const finRevMarker = () => `Horas de ${MONTH_NAMES[tsv.m].toLowerCase()}/${tsv.y} (Nemo)`;
+  const finNorm = (s) => String(s || "").trim().toLowerCase();
+
+  async function finRevRows(label) {
+    const { data, error } = await sb.from("fin_revenues").select("id,client,billed,received,invoice_ok,is_fixed,note").eq("month", finRevMonthIso()).order("id");
+    if (error) throw error;
+    const names = [finNorm(finRevName(label)), finNorm(label)];
+    return (data || []).filter((r) => names.includes(finNorm(r.client)));
+  }
+
+  async function finRevPlan(g) {
+    const rows = await finRevRows(g.label);
+    const fill = rows.find((r) => Number(r.billed) === 0 && Number(r.received) === 0);
+    return fill ? { mode: "fill", client: fill.client } : { mode: "new", client: finRevName(g.label) };
+  }
+
+  function finRevPlanText(g, plan) {
+    if (!plan) return "Verificando o Financeiro…";
+    if (plan.error) return `Não consegui ler o Financeiro (${plan.error}).`;
+    const val = money(Math.round(g.amt.lancado * 100) / 100);
+    return plan.mode === "fill"
+      ? `Vai preencher a linha “${plan.client}” de ${finRevMonthLabel()} com ${val}.`
+      : `Vai criar a linha “${plan.client}” de ${finRevMonthLabel()} com ${val}.`;
+  }
+
+  // Lança a receita; devolve um texto curto dizendo o que foi feito.
+  async function finRevPost(g, amount) {
+    if (!(amount > 0)) return "Sem valor a lançar no Financeiro.";
+    const plan = await finRevPlan(g);
+    const marker = finRevMarker();
+    if (plan.mode === "fill") {
+      const rows = await finRevRows(g.label);
+      const row = rows.find((r) => Number(r.billed) === 0 && Number(r.received) === 0);
+      const note = row.note ? `${row.note} · ${marker}` : marker;
+      const { error } = await sb.from("fin_revenues").update({ billed: amount, note }).eq("id", row.id);
+      if (error) throw error;
+    } else {
+      const { error } = await sb.from("fin_revenues").insert({ month: finRevMonthIso(), client: plan.client, billed: amount, received: 0, invoice_ok: false, counted: true, is_fixed: false, note: marker });
+      if (error) throw error;
+    }
+    return `Receita de ${money(amount)} lançada no Financeiro (${finRevMonthLabel()}).`;
+  }
+
+  // Desfaz a receita lançada por este botão (só se ainda não houve recebimento nem nota emitida).
+  async function finRevUndo(g) {
+    const marker = finRevMarker();
+    const rows = (await finRevRows(g.label)).filter((r) => String(r.note || "").includes(marker));
+    if (!rows.length) return "Não achei a receita no Financeiro; confira lá.";
+    const row = rows[0];
+    if (Number(row.received) > 0 || row.invoice_ok) return "A receita no Financeiro já tem recebimento ou nota emitida, então não mexi nela. Ajuste lá se precisar.";
+    if (row.is_fixed) {
+      const rest = String(row.note).replace(` · ${marker}`, "").replace(marker, "").trim();
+      const { error } = await sb.from("fin_revenues").update({ billed: 0, note: rest || null }).eq("id", row.id);
+      if (error) throw error;
+    } else {
+      const { error } = await sb.from("fin_revenues").delete().eq("id", row.id);
+      if (error) throw error;
+    }
+    return "Receita tirada do Financeiro.";
+  }
+
   async function tsFechAct(i, kind) {
     const f = tsv.fech;
     const g = f.groups[i];
@@ -2664,6 +2733,7 @@
     try {
       const monthIso = toISODate(new Date(tsv.y, tsv.m, 1));
       const ids = kind === "fat" ? g.ids.lancado : g.ids.faturado;
+      const amountBilled = Math.round((kind === "fat" ? g.amt.lancado : g.amt.faturado) * 100) / 100;
       for (let k = 0; k < ids.length; k += 100) {
         const { error } = await db.from("process_timesheets").update({ status: kind === "fat" ? "faturado" : "lancado" }).in("id", ids.slice(k, k + 100));
         if (error) throw error;
@@ -2675,10 +2745,19 @@
         const { error } = await db.from("timesheet_closings").update({ reopened_at: new Date().toISOString() }).eq("month", monthIso).eq("client_key", g.key).is("reopened_at", null);
         if (error) throw error;
       }
+      // Financeiro: se falhar, as horas já estão marcadas; avisamos para lançar/ajustar à mão.
+      let finMsg = "";
+      let finFailed = false;
+      try {
+        finMsg = kind === "fat" ? await finRevPost(g, amountBilled) : await finRevUndo(g);
+      } catch (fe) {
+        finFailed = true;
+        finMsg = `Atenção: as horas foram ${kind === "fat" ? "marcadas como faturadas" : "reabertas"}, mas o Financeiro não foi atualizado (${fe.message || fe}). Faça isso à mão lá.`;
+      }
       f.confirm = null;
       f.busy = false;
       await refreshTimesheet();
-      flash(kind === "fat" ? `Mês faturado para ${g.label}.` : `Faturamento de ${g.label} desfeito.`);
+      flash((kind === "fat" ? `Mês faturado para ${g.label}. ` : `Faturamento de ${g.label} desfeito. `) + finMsg, finFailed ? "error" : undefined);
     } catch (e) {
       f.busy = false;
       f.confirm = null;
@@ -2834,7 +2913,15 @@
         const vw = t.closest("[data-tsv-view]");
         if (vw) { tsv.view = vw.dataset.tsvView; tsv.fech.confirm = null; return void refreshTimesheet(); }
         const fat = t.closest("[data-tsv-fat]");
-        if (fat) { tsv.fech.confirm = { i: Number(fat.dataset.tsvFat), kind: "fat" }; return void (root.innerHTML = timesheetPageHtml()); }
+        if (fat) {
+          const ci = Number(fat.dataset.tsvFat);
+          const cf = { i: ci, kind: "fat", fin: null };
+          tsv.fech.confirm = cf;
+          root.innerHTML = timesheetPageHtml();
+          // Confere no Financeiro se já existe a linha do cliente naquele mês, para mostrar o que vai acontecer.
+          finRevPlan(tsv.fech.groups[ci]).then((plan) => { cf.fin = plan; }).catch((err) => { cf.fin = { error: err.message || String(err) }; }).finally(() => { if (tsv.fech.confirm === cf) root.innerHTML = timesheetPageHtml(); });
+          return;
+        }
         const unf = t.closest("[data-tsv-unfat]");
         if (unf) { tsv.fech.confirm = { i: Number(unf.dataset.tsvUnfat), kind: "unfat" }; return void (root.innerHTML = timesheetPageHtml()); }
         const had = t.closest("[data-tsv-hadd]");
