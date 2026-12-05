@@ -1,12 +1,12 @@
 // ============================================================================
-// Hub Feijó Souza — lógica principal (vanilla JS + Supabase)
+// Nemo — lógica principal (vanilla JS + Supabase)
 // ============================================================================
 
 const cfg = window.HUB_CONFIG;
 const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
 
-document.getElementById("login-office-name").textContent = `Hub ${cfg.OFFICE_NAME}`;
-document.getElementById("app-office-name").textContent = `Hub ${cfg.OFFICE_NAME}`;
+document.getElementById("login-office-name").textContent = "Nemo";
+document.getElementById("app-office-name").textContent = "Nemo";
 
 let currentUser = null;
 let currentProfile = null;
@@ -85,11 +85,15 @@ async function enterApp(user) {
   }
   if (currentProfile?.is_admin && window.setupCrmTile) window.setupCrmTile();
   if (currentProfile?.is_admin && window.setupFinanceTile) window.setupFinanceTile();
+  // Itens do menu só para administradores (Comercial e Financeiro).
+  document.querySelectorAll("#nav-comercial, #nav-financeiro").forEach((el) => el.classList.toggle("hidden", !currentProfile?.is_admin));
 
   document.getElementById("welcome-msg").textContent =
     `Olá, ${currentProfile?.full_name || user.email}`;
 
   setupNav();
+  markNav("home");
+  hubInit();
   // Carrega os feriados extras (recesso, municipais) ANTES de tudo o que
   // depende de contar dias úteis (dashboard, férias, saldo do perfil).
   await loadHolidays();
@@ -107,6 +111,7 @@ async function enterApp(user) {
     loadShiftSwaps(),
     loadProfileTab(),
   ]);
+  if (window.renderMeuDia) window.renderMeuDia().catch((e) => console.error("Meu dia:", e));
 }
 
 async function ensureProfileLoaded(user) {
@@ -124,20 +129,127 @@ async function ensureProfileLoaded(user) {
 // Navegação (landing page + telas em "quadrados")
 // ----------------------------------------------------------------------------
 
+// ----------------------------------------------------------------------------
+// Histórico do navegador: a setinha de voltar do navegador (e do celular) leva
+// à tela anterior do Nemo, em vez de sair do site. Cada passo guarda a tela e,
+// em Processos, a pasta/processo aberto.
+// ----------------------------------------------------------------------------
+
+const hub = { idx: 0, cur: null };
+const hubKey = (s) => JSON.stringify({ ...s, idx: 0, scrollY: 0 });
+
+function hubUrl(s) {
+  let h = "#" + s.panel;
+  if (s.panel === "processos" && s.view === "detail" && s.openId) h += "/" + s.openId;
+  else if (s.panel === "processos" && s.view === "folder") h += "/pasta";
+  return location.pathname + location.search + h;
+}
+
+function hubInit() {
+  if (hub.cur) return;
+  hub.idx = 0;
+  hub.cur = { hub: true, idx: 0, panel: "home" };
+  try { history.replaceState(hub.cur, "", hubUrl(hub.cur)); } catch (e) { /* sem histórico: segue sem a setinha */ }
+}
+
+function hubReset() { hub.idx = 0; hub.cur = null; }
+
+function hubPush(state) {
+  if (!hub.cur) return;
+  const next = { hub: true, ...state };
+  if (hubKey(hub.cur) === hubKey(next)) return;
+  try {
+    // Guarda onde a tela estava rolada, para voltar ao mesmo ponto.
+    hub.cur = { ...hub.cur, scrollY: window.scrollY };
+    history.replaceState(hub.cur, "", hubUrl(hub.cur));
+    hub.idx += 1;
+    next.idx = hub.idx;
+    hub.cur = next;
+    history.pushState(next, "", hubUrl(next));
+  } catch (e) { /* ignora */ }
+}
+
+function hubCanBack() { return hub.idx > 0; }
+
+window.addEventListener("popstate", (e) => {
+  const s = e.state;
+  if (!s || !s.hub || typeof currentUser === "undefined" || !currentUser) return;
+  // Com uma caixa aberta, a setinha só fecha a caixa e a pessoa continua na mesma tela.
+  if (hub.skip) { hub.skip = false; hub.idx = s.idx || 0; hub.cur = s; return; }
+  if (window.hubModalOpen && window.hubModalOpen()) {
+    window.hubCloseModals();
+    hub.skip = true;
+    history.forward();
+    return;
+  }
+  hub.idx = s.idx || 0;
+  hub.cur = s;
+  if (window.hubCloseModals) window.hubCloseModals();
+  const restoreScroll = () => setTimeout(() => window.scrollTo({ top: s.scrollY || 0, behavior: "instant" }), 60);
+  if (s.panel === "processos" && window.restoreProcesses) {
+    goToPanel("processos", { skipRender: true, noPush: true });
+    window.restoreProcesses(s).then(restoreScroll).catch((err) => console.error("Processos:", err));
+    return;
+  }
+  goToPanel(s.panel, { noPush: true });
+  restoreScroll();
+});
+
+let navWired = false;
+
 function setupNav() {
   document.querySelectorAll("[data-goto]").forEach((el) => {
     el.addEventListener("click", () => goToPanel(el.dataset.goto));
   });
+  if (navWired) return;
+  navWired = true;
+  const menu = document.getElementById("nav-office-menu");
+  const toggle = (open) => {
+    if (!menu) return;
+    const show = open ?? menu.classList.contains("hidden");
+    menu.classList.toggle("hidden", !show);
+    document.getElementById("nav-office-btn")?.setAttribute("aria-expanded", String(show));
+  };
+  document.getElementById("nav-office-btn")?.addEventListener("click", (e) => { e.stopPropagation(); toggle(); });
+  document.getElementById("bottom-office-btn")?.addEventListener("click", (e) => { e.stopPropagation(); toggle(); });
+  document.addEventListener("click", (e) => {
+    if (menu && !menu.classList.contains("hidden") && !menu.contains(e.target)) toggle(false);
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") toggle(false); });
+  // Comercial e Financeiro: o menu aciona os botões que o próprio app já cria.
+  document.querySelectorAll("[data-proxy]").forEach((el) => {
+    el.addEventListener("click", () => document.getElementById(el.dataset.proxy)?.click());
+  });
 }
 
-function goToPanel(key) {
+// Qual item do menu fica marcado em cada tela (as demais ficam sob "Hub").
+function markNav(key) {
+  const k = key === "home" || key === "processos" || key === "agenda" || key === "kanban" || key === "timesheet" || key === "relatorios" ? key : "office";
+  document.querySelectorAll("[data-nav]").forEach((el) => el.classList.toggle("is-active", el.dataset.nav === k));
+}
+
+function goToPanel(key, opts) {
+  document.getElementById("nav-office-menu")?.classList.add("hidden");
+  markNav(key);
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
   const panel = document.getElementById(`panel-${key}`);
   if (panel) panel.classList.remove("hidden");
+  if (opts?.skipRender) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+  if (key === "home" && window.renderMeuDia) window.renderMeuDia().catch((e) => console.error("Meu dia:", e));
+  if (key === "agenda" && window.renderAgenda) window.renderAgenda().catch((e) => console.error("Agenda:", e));
+  if (key === "kanban" && window.renderKanban) window.renderKanban().catch((e) => console.error("Kanban:", e));
+  if (key === "timesheet" && window.renderTimesheet) window.renderTimesheet().catch((e) => console.error("Timesheet:", e));
+  if (key === "relatorios" && window.renderReports) window.renderReports().catch((e) => console.error("Relatórios:", e));
   if (key === "equipe") renderTeamCalendar().catch((e) => console.error("Calendário:", e));
   if (key === "pedidos") renderRequests().catch((e) => console.error("Pedidos:", e));
   if (key === "comercial" && window.renderCrm) window.renderCrm().catch((e) => console.error("Comercial:", e));
+  if (key === "processos" && window.renderProcesses) window.renderProcesses().catch((e) => console.error("Processos:", e));
   if (key === "financeiro" && window.renderFinance) window.renderFinance().catch((e) => console.error("Financeiro:", e));
+  // Cada tela visitada vira um passo do histórico (menos quando o próprio navegador está voltando).
+  if (!opts?.noPush) hubPush({ panel: key, ...(key === "processos" && window.procSnapshot ? window.procSnapshot() : {}) });
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -266,7 +378,7 @@ function defaultInternRotationStartIso() {
 // quinzena — e quando a sessão usada por ela expirava sem ninguém perceber,
 // o rodízio simplesmente parava de avançar, sem avisar ninguém (foi o que
 // aconteceu antes desta mudança). Calculando o núcleo por fórmula, a partir
-// só da data de hoje, o Hub sempre mostra o valor certo assim que a tela é
+// só da data de hoje, o Nemo sempre mostra o valor certo assim que a tela é
 // aberta — não existe mais nada para "rodar" ou agendar, e portanto nada que
 // possa silenciosamente parar de rodar.
 const INTERN_ROTATION_SEQUENCE = ["Sherwood", "Licitação + Embraprec + Geral"];
@@ -1243,7 +1355,7 @@ async function loadVacations() {
     if (infoEl) {
       if (created?.status === "pending") {
         infoEl.textContent =
-          "Pedido registrado, mas fica PENDENTE DE APROVAÇÃO porque passa de 5 dias úteis. A administração vai ver o pedido no Hub.";
+          "Pedido registrado, mas fica PENDENTE DE APROVAÇÃO porque passa de 5 dias úteis. A administração vai ver o pedido no Nemo.";
         infoEl.classList.remove("hidden");
       } else {
         infoEl.classList.add("hidden");
@@ -2149,7 +2261,7 @@ async function renderManualsList() {
 // ----------------------------------------------------------------------------
 // FSA Estudos — FSA Talks (temas relevantes e atuais) e FSA Debates (leitura
 // prévia, apresentação e debate). Cada encontro tem data, tema, apresentador e
-// materiais (PDF/Word/PowerPoint enviados ao Hub ou links). Só administradores
+// materiais (PDF/Word/PowerPoint enviados ao Nemo ou links). Só administradores
 // cadastram os encontros; qualquer pessoa pode anexar materiais. Os arquivos
 // ficam num bucket PRIVADO ("study") e são abertos por link temporário.
 // ----------------------------------------------------------------------------
@@ -2585,7 +2697,7 @@ function buildStudyCard(s, materials) {
       <input data-m-file type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx" class="border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white file:mr-3 file:py-1 file:px-3 file:rounded-full file:border-0 file:bg-brand-navy file:text-white file:text-xs file:cursor-pointer" />
       <input data-m-url type="url" placeholder="ou cole um link (https://...)" class="border border-slate-200 rounded-lg px-3 py-2 text-sm" />
     </div>
-    <p class="text-xs text-brand-mist mt-2">Arquivo de até 50 MB (PDF, Word, PowerPoint ou Excel), visível somente para quem está logado no Hub. Envie arquivo ou link.</p>
+    <p class="text-xs text-brand-mist mt-2">Arquivo de até 50 MB (PDF, Word, PowerPoint ou Excel), visível somente para quem está logado no Nemo. Envie arquivo ou link.</p>
     <p data-m-error class="text-sm text-red-500 mt-2 hidden"></p>
     <button type="button" data-m-add class="mt-3 btn-primary">Anexar</button>
   `;

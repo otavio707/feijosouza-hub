@@ -1,5 +1,5 @@
 // ============================================================================
-// Hub Feijó Souza — aba Comercial (CRM). Só administradores.
+// Nemo — aba Comercial (CRM). Só administradores.
 // ============================================================================
 // Carregado depois do app.js. Usa as globais dele (sb, currentUser,
 // currentProfile, escapeHtml, formatDateBR, toISODate, addDaysISO,
@@ -821,7 +821,7 @@
       <table class="w-full text-sm"><thead class="text-xs text-brand-slate bg-slate-50"><tr>
         <th class="text-left font-medium px-3 py-2">Indicador</th><th class="text-left font-medium px-3 py-2">Meta ideal</th><th class="text-left font-medium px-3 py-2">Alerta</th><th class="text-left font-medium px-3 py-2">Hoje</th>
       </tr></thead><tbody>${rows}</tbody></table></div>
-      <p class="text-xs text-brand-slate mt-2">“Não medido”: tempo de 1ª resposta e as taxas de resposta e de conexão dependem de registrar o horário do primeiro contato e as tentativas, o que o Hub ainda não guarda.</p>`;
+      <p class="text-xs text-brand-slate mt-2">“Não medido”: tempo de 1ª resposta e as taxas de resposta e de conexão dependem de registrar o horário do primeiro contato e as tentativas, o que o Nemo ainda não guarda.</p>`;
   }
 
   function dashboardHtml() {

@@ -1,5 +1,5 @@
 // ============================================================================
-// Hub Feijó Souza — aba Financeiro. Só administradores.
+// Nemo — aba Financeiro. Só administradores.
 // ============================================================================
 // Carregado depois do app.js. Usa as globais dele (sb, currentProfile,
 // escapeHtml, toISODate) e expõe window.renderFinance e window.setupFinanceTile.
@@ -748,7 +748,7 @@
   const instWrap = (what) => `<div id="f-inst-wrap" class="hidden sm:col-span-2"><div class="grid sm:grid-cols-2 gap-3">
       ${fld("Número de parcelas", `<input id="f-inst-n" type="number" min="2" max="60" value="12" class="${INPUT} w-full mt-1" />`)}
       ${fld("Esta é a parcela nº", `<input id="f-inst-start" type="number" min="1" max="60" value="1" class="${INPUT} w-full mt-1" />`)}</div>
-      <p class="text-xs text-brand-slate mt-2">O Hub cria uma ${what} por mês, a partir do mês escolhido, com o mesmo valor e “1/12”, “2/12”… no nome.</p></div>`;
+      <p class="text-xs text-brand-slate mt-2">O Nemo cria uma ${what} por mês, a partir do mês escolhido, com o mesmo valor e “1/12”, “2/12”… no nome.</p></div>`;
   const checkInput = (id, checked, label) => `<label class="flex items-center gap-2 text-sm text-brand-navy mt-5"><input id="${id}" type="checkbox" ${checked ? "checked" : ""} /> ${label}</label>`;
   const textArea = (id, val, max = 1000) => `<textarea id="${id}" rows="2" maxlength="${max}" class="${INPUT} w-full mt-1">${esc(val ?? "")}</textarea>`;
   const monthOptions = () => MONTHS.map((n, i) => [monthIso(fin.year, i + 1), `${n} de ${fin.year}`]);
@@ -810,7 +810,7 @@
         const m = md.month;
         const r = monthRow(m) || {};
         title = `Ajustar ${MONTHS[m - 1]} de ${fin.year}`;
-        inner = `<p class="text-xs text-brand-slate mb-3">Deixe em branco para o Hub calcular sozinho (imposto estimado = ${pctFmt(Number(fin.settings.tax_rate))} do valor).</p>
+        inner = `<p class="text-xs text-brand-slate mb-3">Deixe em branco para o Nemo calcular sozinho (imposto estimado = ${pctFmt(Number(fin.settings.tax_rate))} do valor).</p>
           <div class="grid sm:grid-cols-2 gap-3">
           ${fld("Meta de receita do mês (R$)", moneyInput("f-goal", r.revenue_goal))}
           ${fld("Imposto previsto (sobre o faturado), se for diferente do cálculo (R$)", moneyInput("f-taxplan", r.tax_planned_override))}
@@ -877,7 +877,7 @@
       case "taxrate": {
         title = "Percentual do imposto";
         const cur = Number(fin.settings.tax_rate) || 0;
-        inner = `<p class="text-sm text-brand-slate mb-3">O imposto estimado de cada mês é este percentual aplicado sobre o recebido (e o “imposto previsto” é aplicado sobre o faturado). A mudança vale para todos os meses do Hub que não têm imposto informado à mão.</p>
+        inner = `<p class="text-sm text-brand-slate mb-3">O imposto estimado de cada mês é este percentual aplicado sobre o recebido (e o “imposto previsto” é aplicado sobre o faturado). A mudança vale para todos os meses do Nemo que não têm imposto informado à mão.</p>
           <div class="grid sm:grid-cols-2 gap-3">${fld("Percentual do imposto (%)", `<input id="f-rate" type="text" inputmode="decimal" maxlength="6" value="${esc(String(r2(cur * 100)).replace(".", ","))}" placeholder="Ex.: 12" class="${INPUT} w-full mt-1" />`)}</div>
           <p class="text-xs text-brand-slate mt-3">Não mudam: meses com “Imposto realmente pago” lançado e meses em que você digitou o imposto estimado ou previsto manualmente (em “Ajustar o mês”).</p>`;
         break;
