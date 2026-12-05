@@ -2536,7 +2536,7 @@
       fetchAll(() => db.from("process_timesheets").select("id,process_id,work_date,minutes,type_id,status,amount,context_label,user_id").gte("work_date", from).lte("work_date", to).order("work_date")),
       db.from("folders").select("id,name").order("name").then(({ data }) => data || []),
     ]);
-    const hr = await db.from("timesheet_hourly_clients").select("client_key,client_label").order("client_label");
+    const hr = await db.from("timesheet_hourly_clients").select("client_key,client_label,finance_name").order("client_label");
     const f = tsv.fech;
     f.hourly = hr.data || [];
     f.rows = rows;
@@ -2637,7 +2637,7 @@
       </div>
       <div class="card overflow-x-auto mb-4">
         <h3 class="font-heading text-base font-semibold text-brand-navy mb-1">Fechamento do mês por cliente</h3>
-        <p class="text-xs text-brand-slate mb-3">Só entram horas de tipos cobráveis. “Faturar mês” marca as horas do cliente como faturadas e lança a receita no Financeiro, no mês seguinte, como “Cliente - horas”. Se o cliente já tiver essa linha zerada no mês, ela é preenchida. “Desfazer” tira a receita de volta, desde que ainda não tenha recebimento.</p>
+        <p class="text-xs text-brand-slate mb-3">Só entram horas de tipos cobráveis. “Faturar mês” marca as horas do cliente como faturadas e lança a receita no Financeiro, no mês seguinte, na linha do cliente (o nome no Financeiro fica cadastrado no banco; sem cadastro, “Cliente - horas”). Se o cliente já tiver essa linha zerada no mês, ela é preenchida. “Desfazer” tira a receita de volta, desde que ainda não tenha recebimento.</p>
         <table class="w-full min-w-[760px] text-sm text-left"><thead><tr class="text-xs uppercase text-brand-mist"><th class="pb-2 pr-3">Cliente</th><th class="pb-2 pr-3">Contrato</th><th class="pb-2 pr-3 text-right">Horas</th><th class="pb-2 pr-3 text-right">Valor</th><th class="pb-2 pr-3">Situação</th><th class="pb-2"></th></tr></thead><tbody>${rows}</tbody></table>
       </div>
       <div class="card mb-4">
@@ -2663,21 +2663,22 @@
   const finRevMonthDate = () => new Date(tsv.y, tsv.m + 1, 1);
   const finRevMonthIso = () => toISODate(finRevMonthDate());
   const finRevMonthLabel = () => { const d = finRevMonthDate(); return `${MONTH_NAMES[d.getMonth()].toLowerCase()}/${d.getFullYear()}`; };
-  const finRevName = (label) => `${String(label).trim()} - horas`;
+  // Nome da linha no Financeiro: o que foi cadastrado para o cliente (coluna finance_name); sem cadastro, "Cliente - horas".
+  const finRevName = (g) => String(tsv.fech.hourly.find((h) => h.client_key === g.key)?.finance_name || "").trim() || `${String(g.label).trim()} - horas`;
   const finRevMarker = () => `Horas de ${MONTH_NAMES[tsv.m].toLowerCase()}/${tsv.y} (Nemo)`;
   const finNorm = (s) => String(s || "").trim().toLowerCase();
 
-  async function finRevRows(label) {
+  async function finRevRows(g) {
     const { data, error } = await sb.from("fin_revenues").select("id,client,billed,received,invoice_ok,is_fixed,note").eq("month", finRevMonthIso()).order("id");
     if (error) throw error;
-    const names = [finNorm(finRevName(label)), finNorm(label)];
+    const names = [finNorm(finRevName(g)), finNorm(g.label)];
     return (data || []).filter((r) => names.includes(finNorm(r.client)));
   }
 
   async function finRevPlan(g) {
-    const rows = await finRevRows(g.label);
+    const rows = await finRevRows(g);
     const fill = rows.find((r) => Number(r.billed) === 0 && Number(r.received) === 0);
-    return fill ? { mode: "fill", client: fill.client } : { mode: "new", client: finRevName(g.label) };
+    return fill ? { mode: "fill", client: fill.client } : { mode: "new", client: finRevName(g) };
   }
 
   function finRevPlanText(g, plan) {
@@ -2695,7 +2696,7 @@
     const plan = await finRevPlan(g);
     const marker = finRevMarker();
     if (plan.mode === "fill") {
-      const rows = await finRevRows(g.label);
+      const rows = await finRevRows(g);
       const row = rows.find((r) => Number(r.billed) === 0 && Number(r.received) === 0);
       const note = row.note ? `${row.note} · ${marker}` : marker;
       const { error } = await sb.from("fin_revenues").update({ billed: amount, note }).eq("id", row.id);
@@ -2710,7 +2711,7 @@
   // Desfaz a receita lançada por este botão (só se ainda não houve recebimento nem nota emitida).
   async function finRevUndo(g) {
     const marker = finRevMarker();
-    const rows = (await finRevRows(g.label)).filter((r) => String(r.note || "").includes(marker));
+    const rows = (await finRevRows(g)).filter((r) => String(r.note || "").includes(marker));
     if (!rows.length) return "Não achei a receita no Financeiro; confira lá.";
     const row = rows[0];
     if (Number(row.received) > 0 || row.invoice_ok) return "A receita no Financeiro já tem recebimento ou nota emitida, então não mexi nela. Ajuste lá se precisar.";
