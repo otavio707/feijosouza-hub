@@ -163,13 +163,6 @@ h1, h2, h3, .font-heading {
   border-color: #222E40;
 }
 
-/* ===== Só no site de TESTE ===== */
-.tile:not([data-goto="processos"]) { display: none !important; }
-#home-office-section { display: none !important; }
-.main-nav { top: 1.7rem; }
-/* No teste, as áreas do escritório ficam desligadas para não mexer nos dados reais da equipe */
-#nav-office-menu .nav-menu-item { opacity: 0.45; pointer-events: none; }
-#nav-office-menu::after { content: "No teste, estas áreas ficam desligadas para não mexer nos dados reais."; display: block; padding: 0.5rem 0.65rem 0.25rem; font-size: 0.7rem; color: #9498A5; }
 /* menu "Adicionar" dos processos: sem a setinha padrão do navegador */
 details[data-proc-menu] > summary { list-style: none; }
 details[data-proc-menu] > summary::-webkit-details-marker { display: none; }
