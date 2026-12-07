@@ -801,8 +801,14 @@
     if (id == null) {
       st.amodal = { id: null, ctx: where, process_id: pid, ...extra, draft: { kind: kind || "tarefa", title: "", due_date: ctx?.date || todayISO(), due_time: "", end_time: "", end_date: "", priority: "", alert_days: 0, location: "", status: "a_fazer", responsible_id: currentUser?.id || null, reviewer_id: null, participants: [], notes: "", kanban_column_id: ctx?.kbColumn || kbDefaultCol() }, error: null };
     } else {
-      const a = ctx?.act || st.detail?.activities.find((x) => x.id === id);
+      let a = ctx?.act || st.detail?.activities.find((x) => x.id === id);
       if (!a) return;
+      if (a.reviewer_id === undefined) {
+        // linha veio de uma lista que não traz o revisor: busca antes de abrir, para o campo aparecer e não apagar o valor ao salvar
+        return db.from("process_activities").select("reviewer_id").eq("id", id).single()
+          .then(({ data }) => openActFormNow(id, kind, { ...(ctx || {}), act: { ...a, reviewer_id: data?.reviewer_id || null } }))
+          .catch(() => {});
+      }
       st.amodal = { id, ctx: where, process_id: a.process_id, prev: a, ...extra, draft: { ...a, due_time: a.due_time ? String(a.due_time).slice(0, 5) : "", end_time: a.end_time ? String(a.end_time).slice(0, 5) : "", end_date: a.end_date || "", priority: a.priority || "", participants: a.participants || [] }, created_by: a.created_by, error: null };
     }
     renderActModal();
