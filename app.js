@@ -154,24 +154,16 @@ async function applyBootRoute() {
   const routeFor = (el) => {
     if (!el || !el.closest || el.closest("a[href]")) return null;
     const r = window.hubRouteFor ? window.hubRouteFor(el) : null;
-    if (r) return { route: r, label: "Abrir em nova guia" };
+    if (r) return r;
     const g = el.closest("[data-goto]");
-    if (g && g.dataset.goto) return { route: "#" + g.dataset.goto, label: "Abrir em nova guia" };
-    // Em qualquer outro ponto da tela: abre a tela em que a pessoa está.
-    // Campos de texto e texto selecionado mantêm o menu do navegador (copiar, colar etc.).
-    if (el.closest("input, textarea, select, [contenteditable=true], [contenteditable='']")) return null;
-    const sel = window.getSelection && String(window.getSelection());
-    if (sel && sel.trim()) return null;
-    if (el.closest("#login-screen")) return null;
-    return { route: window.location.hash || "#home", label: "Abrir esta tela em nova guia" };
+    return g && g.dataset.goto ? "#" + g.dataset.goto : null;
   };
   document.addEventListener("contextmenu", (e) => {
     if (menu && menu.contains(e.target)) return;
     close();
     if (typeof currentUser === "undefined" || !currentUser) return;
-    const found = routeFor(e.target);
-    if (!found) return;
-    const route = found.route;
+    const route = routeFor(e.target);
+    if (!route) return;
     e.preventDefault();
     const url = window.location.origin + window.location.pathname + window.location.search + route;
     menu = document.createElement("div");
@@ -180,7 +172,7 @@ async function applyBootRoute() {
     const b = document.createElement("button");
     b.type = "button";
     b.setAttribute("role", "menuitem");
-    b.textContent = found.label;
+    b.textContent = "Abrir em nova guia";
     b.style.cssText = "display:block;width:100%;text-align:left;padding:8px 12px;border-radius:7px;background:transparent;border:0;cursor:pointer;color:#0f172a;";
     b.onmouseenter = () => { b.style.background = "#f1f5f9"; };
     b.onmouseleave = () => { b.style.background = "transparent"; };
