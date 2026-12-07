@@ -2626,3 +2626,83 @@ grant select on table public.activity_comments to service_role;
 grant update (mention_notified_at) on table public.activity_comments to service_role;
 grant select, insert, delete on table public.birthday_email_log to service_role;
 grant select on table public.nemo_cron_token to service_role;
+
+-- ============================================================================
+-- 52. Kanban: o cartão "anda" com a pessoa certa em cada etapa
+-- ----------------------------------------------------------------------------
+-- Só estrutura. Quem é a controladoria de cada quadro (kanban_boards.protocol_user_id)
+-- é cadastrado direto no sistema, não aqui. O aviso por e-mail ao novo responsável
+-- sai pela Edge Function activity-delegation-email (motivo "revisao" ou "protocolo").
+-- ============================================================================
+
+alter table public.process_activities
+  add column if not exists reviewer_id uuid references public.profiles(id) on delete set null,
+  add column if not exists executor_id uuid references public.profiles(id) on delete set null;
+
+alter table public.kanban_boards
+  add column if not exists protocol_user_id uuid references public.profiles(id) on delete set null;
+
+create or replace function public.kanban_handoff() returns trigger
+language plpgsql
+set search_path to 'public'
+as $fn$
+declare
+  v_new_name text;
+  v_new_done boolean;
+  v_board uuid;
+  v_old_name text;
+  v_old_handoff boolean;
+  v_proto uuid;
+begin
+  if new.kanban_column_id is not distinct from old.kanban_column_id then
+    return new;
+  end if;
+  -- responsável trocado de propósito nesta mesma gravação: respeita e não mexe
+  if new.responsible_id is distinct from old.responsible_id
+     or new.responsible_label is distinct from old.responsible_label then
+    return new;
+  end if;
+  if new.kanban_column_id is null then
+    return new;
+  end if;
+
+  select lower(name), is_done, board_id into v_new_name, v_new_done, v_board
+    from public.kanban_columns where id = new.kanban_column_id;
+  if old.kanban_column_id is not null then
+    select lower(name) into v_old_name from public.kanban_columns where id = old.kanban_column_id;
+  end if;
+  v_old_handoff := coalesce(v_old_name like 'revis%' or v_old_name like 'para protocolo%', false);
+
+  if v_new_name like 'revis%' then
+    if new.reviewer_id is not null and new.reviewer_id is distinct from new.responsible_id then
+      if not v_old_handoff and new.responsible_id is not null then
+        new.executor_id := new.responsible_id;
+      end if;
+      new.responsible_id := new.reviewer_id;
+      new.responsible_label := null;
+    end if;
+  elsif v_new_name like 'para protocolo%' then
+    select protocol_user_id into v_proto from public.kanban_boards where id = v_board;
+    if v_proto is not null and new.responsible_id is distinct from v_proto then
+      if not v_old_handoff and new.responsible_id is not null then
+        new.executor_id := new.responsible_id;
+      end if;
+      new.responsible_id := v_proto;
+      new.responsible_label := null;
+    end if;
+  elsif v_old_handoff and not coalesce(v_new_done, false) then
+    -- voltou da revisão/protocolo para trabalho: devolve a quem executou (sem e-mail)
+    if new.executor_id is not null and new.responsible_id is distinct from new.executor_id then
+      new.responsible_id := new.executor_id;
+      new.responsible_label := null;
+      new.delegation_notified_to := new.executor_id::text;
+    end if;
+  end if;
+  return new;
+end
+$fn$;
+
+drop trigger if exists process_activities_kanban_handoff on public.process_activities;
+create trigger process_activities_kanban_handoff
+  before update of kanban_column_id on public.process_activities
+  for each row execute function public.kanban_handoff();
