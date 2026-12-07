@@ -8,6 +8,10 @@ const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY)
 document.getElementById("login-office-name").textContent = "Nemo";
 document.getElementById("app-office-name").textContent = "Nemo";
 
+// Endereço com que a página foi aberta (ex.: #processos/123, vindo de "Abrir em nova guia").
+// Guardado antes de o histórico do Nemo reescrever o endereço.
+let bootHash = window.location.hash || "";
+
 let currentUser = null;
 let currentProfile = null;
 
@@ -111,8 +115,80 @@ async function enterApp(user) {
     loadShiftSwaps(),
     loadProfileTab(),
   ]);
-  if (window.renderMeuDia) window.renderMeuDia().catch((e) => console.error("Meu dia:", e));
+  const routed = await applyBootRoute().catch((e) => { console.error("Endereço:", e); return false; });
+  if (!routed && window.renderMeuDia) window.renderMeuDia().catch((e) => console.error("Meu dia:", e));
 }
+
+// Abre direto a tela pedida no endereço (#agenda, #processos/123, #processos/pasta/ID).
+// Sem endereço válido, segue para o "Meu dia" como sempre.
+async function applyBootRoute() {
+  const h = String(bootHash || "").replace(/^#/, "");
+  bootHash = "";
+  if (!h || /access_token|refresh_token|provider_token/.test(h)) return false;
+  const parts = h.split("/");
+  const panel = parts[0];
+  if (!panel || panel === "home" || !document.getElementById("panel-" + panel)) return false;
+  if ((panel === "comercial" || panel === "financeiro") && !currentProfile?.is_admin) return false;
+  if (panel === "processos" && parts[1] && window.restoreProcesses) {
+    let s = null;
+    if (parts[1] === "pasta" && parts[2]) s = { view: "folder", folderId: decodeURIComponent(parts[2]), tab: "resumo", back: [] };
+    else if (/^\d+$/.test(parts[1])) s = { view: "detail", openId: Number(parts[1]), tab: "resumo", back: [] };
+    if (s) {
+      goToPanel("processos", { skipRender: true, noPush: true });
+      await window.restoreProcesses(s);
+      if (window.procSnapshot) hubPush({ panel: "processos", ...window.procSnapshot() });
+      return true;
+    }
+  }
+  goToPanel(panel);
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// Botão direito: "Abrir em nova guia" nos itens que levam a outra tela
+// (menu, atalhos, processos, pastas, atividades). Links comuns mantêm o menu do navegador.
+// ----------------------------------------------------------------------------
+(function setupContextMenu() {
+  let menu = null;
+  const close = () => { if (menu) { menu.remove(); menu = null; } };
+  const routeFor = (el) => {
+    if (!el || !el.closest || el.closest("a[href]")) return null;
+    const r = window.hubRouteFor ? window.hubRouteFor(el) : null;
+    if (r) return r;
+    const g = el.closest("[data-goto]");
+    return g && g.dataset.goto ? "#" + g.dataset.goto : null;
+  };
+  document.addEventListener("contextmenu", (e) => {
+    if (menu && menu.contains(e.target)) return;
+    close();
+    if (typeof currentUser === "undefined" || !currentUser) return;
+    const route = routeFor(e.target);
+    if (!route) return;
+    e.preventDefault();
+    const url = window.location.origin + window.location.pathname + window.location.search + route;
+    menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.style.cssText = "position:fixed;z-index:200;min-width:190px;background:#fff;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.18);padding:4px;font-size:14px;";
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.textContent = "Abrir em nova guia";
+    b.style.cssText = "display:block;width:100%;text-align:left;padding:8px 12px;border-radius:7px;background:transparent;border:0;cursor:pointer;color:#0f172a;";
+    b.onmouseenter = () => { b.style.background = "#f1f5f9"; };
+    b.onmouseleave = () => { b.style.background = "transparent"; };
+    b.onclick = () => { close(); window.open(url, "_blank", "noopener"); };
+    menu.appendChild(b);
+    document.body.appendChild(menu);
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - w - 4)) + "px";
+    menu.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - h - 4)) + "px";
+  });
+  document.addEventListener("click", (e) => { if (menu && !menu.contains(e.target)) close(); }, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  window.addEventListener("scroll", close, true);
+  window.addEventListener("blur", close);
+  window.addEventListener("resize", close);
+})();
 
 async function ensureProfileLoaded(user) {
   // O gatilho do banco cria o perfil no primeiro login; pode haver uma
@@ -141,7 +217,7 @@ const hubKey = (s) => JSON.stringify({ ...s, idx: 0, scrollY: 0 });
 function hubUrl(s) {
   let h = "#" + s.panel;
   if (s.panel === "processos" && s.view === "detail" && s.openId) h += "/" + s.openId;
-  else if (s.panel === "processos" && s.view === "folder") h += "/pasta";
+  else if (s.panel === "processos" && s.view === "folder") h += "/pasta" + (s.folderId ? "/" + encodeURIComponent(s.folderId) : "");
   return location.pathname + location.search + h;
 }
 

@@ -1755,6 +1755,20 @@
   });
   const hubPushProc = () => { if (typeof hubPush === "function") hubPush({ panel: "processos", ...window.procSnapshot() }); };
 
+  // Para o botão direito "Abrir em nova guia": endereço (#...) do item sob o cursor, ou nada.
+  window.hubRouteFor = (el) => {
+    const q = (s) => el.closest(s);
+    const viaAct = (a) => (a && a.process_id ? "#processos/" + Number(a.process_id) : null);
+    let n;
+    if ((n = q("[data-proc-folder]"))) return "#processos/pasta/" + encodeURIComponent(n.dataset.procFolder);
+    if ((n = q("[data-proc-open]"))) return "#processos/" + Number(n.dataset.procOpen);
+    if ((n = q("[data-tsv-open]"))) return "#processos/" + Number(n.dataset.tsvOpen);
+    if ((n = q("[data-md-open]"))) return viaAct(md.acts.find((x) => x.id === Number(n.dataset.mdOpen)));
+    if ((n = q("[data-ag-open]"))) return viaAct(agFind(Number(n.dataset.agOpen)));
+    if ((n = q("[data-kb-card]"))) return viaAct(kbFind(Number(n.dataset.kbCard)));
+    return null;
+  };
+
   window.hubModalOpen = () => !!(st.modal || st.amodal || md.picker || tsm.open);
   window.hubCloseModals = () => {
     if (st.modal) { st.modal = null; renderModal(); }
