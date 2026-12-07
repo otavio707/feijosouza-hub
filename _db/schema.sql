@@ -2792,3 +2792,17 @@ grant select on table public.kanban_columns to service_role;
 -- chamando a função por net.http_post com o cabeçalho x-nemo-cron (o token fica só no banco).
 -- ============================================================================
 grant select on table public.folders to service_role;
+
+-- ============================================================================
+-- 55) Responsável do processo: qualquer pessoa da equipe escolhe e troca
+-- Antes, só administradores trocavam o responsável (o gatilho forçava o responsável a ser
+-- quem criava e, na edição, mantinha o antigo). Agora o gatilho só atualiza updated_at.
+-- ============================================================================
+create or replace function public.processes_guard()
+returns trigger language plpgsql security definer set search_path = public as $g$
+begin
+  if tg_op = 'UPDATE' then new.updated_at := now(); end if;
+  -- Qualquer pessoa da equipe pode escolher e trocar o responsavel (ao criar e ao editar).
+  return new;
+end;
+$g$;
