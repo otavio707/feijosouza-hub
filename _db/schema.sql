@@ -2780,3 +2780,15 @@ $fn$;
 
 -- O resumo diário (service_role) lê as colunas do Kanban para achar as de revisão.
 grant select on table public.kanban_columns to service_role;
+
+-- ============================================================================
+-- 54) Relatório semanal automático (função de borda "weekly-report-email")
+-- Toda segunda às 8h (Brasília) gera um PDF com atrasados + semana + segunda seguinte
+-- (prazos, tarefas, eventos/audiências, por responsável e pasta Sherwood) e envia
+-- por e-mail somente ao Otávio. A função só lê o banco (nunca grava).
+-- "Verify JWT" fica desligado; a autenticação é feita na própria função
+-- (cabeçalho x-nemo-cron com o token de nemo_cron_token, ou administrador logado).
+-- O agendamento foi criado no banco com o nome 'nemo-weekly-report' e horário '0 11 * * 1' (UTC),
+-- chamando a função por net.http_post com o cabeçalho x-nemo-cron (o token fica só no banco).
+-- ============================================================================
+grant select on table public.folders to service_role;
