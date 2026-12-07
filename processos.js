@@ -1527,7 +1527,7 @@
   function askReviewer(excludeId) {
     return new Promise((resolve) => {
       const ov = document.createElement("div");
-      ov.className = "fixed inset-0 z-[60] bg-black/40 flex items-start justify-center p-4";
+      ov.className = "fixed inset-0 bg-black/40 flex items-start justify-center p-4"; ov.style.zIndex = "70";
       ov.innerHTML = `<div class="card w-full max-w-sm mt-24" role="dialog" aria-modal="true" aria-label="Quem vai revisar?">
         <h3 class="font-heading text-base font-semibold text-brand-navy mb-2">Quem vai revisar?</h3>
         <p class="text-sm text-brand-slate mb-3">O cartão passa para essa pessoa, que recebe um aviso por e-mail.</p>
