@@ -1204,7 +1204,7 @@
     const t = (id, v, max, ph = "") => `<input id="${id}" type="text" maxlength="${max}" value="${esc(v)}" placeholder="${esc(ph)}" class="${INPUT} mt-1" />`;
     const respOpts = `<option value=""></option>` + st.people.map((p) => `<option value="${esc(p.id)}" ${d.responsible_id === p.id ? "selected" : ""}>${esc(p.full_name || "—")}</option>`).join("");
     const respField = isAdmin() || m.id == null
-      ? fld("Responsável", `<select id="pf-resp" class="${INPUT} mt-1" ${!isAdmin() && m.id == null ? "disabled" : ""}>${respOpts}</select>`)
+      ? fld("Responsável", `<select id="pf-resp" class="${INPUT} mt-1">${respOpts}</select>`)
       : fld("Responsável (só administradores trocam)", `<input type="text" value="${esc(personName(d.responsible_id))}" class="${INPUT} mt-1 bg-slate-50" disabled />`);
     return `
       <div class="fixed inset-0 z-50 bg-black/40 flex items-start justify-center overflow-y-auto p-4" data-proc="modal-backdrop">
