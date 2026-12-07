@@ -799,7 +799,7 @@
     const pid = ctx && "processId" in ctx ? ctx.processId : st.openId;
     const extra = { after: ctx?.after || null, procTitle: ctx?.procTitle || "", backTo: ctx?.backTo || null };
     if (id == null) {
-      st.amodal = { id: null, ctx: where, process_id: pid, ...extra, draft: { kind: kind || "tarefa", title: "", due_date: ctx?.date || todayISO(), due_time: "", end_time: "", end_date: "", priority: "", alert_days: 0, location: "", status: "a_fazer", responsible_id: currentUser?.id || null, participants: [], notes: "", kanban_column_id: ctx?.kbColumn || kbDefaultCol() }, error: null };
+      st.amodal = { id: null, ctx: where, process_id: pid, ...extra, draft: { kind: kind || "tarefa", title: "", due_date: ctx?.date || todayISO(), due_time: "", end_time: "", end_date: "", priority: "", alert_days: 0, location: "", status: "a_fazer", responsible_id: currentUser?.id || null, reviewer_id: null, participants: [], notes: "", kanban_column_id: ctx?.kbColumn || kbDefaultCol() }, error: null };
     } else {
       const a = ctx?.act || st.detail?.activities.find((x) => x.id === id);
       if (!a) return;
@@ -833,6 +833,7 @@
             ${fld("Prioridade", `<select id="af-prio" class="${INPUT} mt-1"><option value=""></option>${Object.entries(PRIORITIES).map(([key, l]) => `<option value="${key}" ${d.priority === key ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
             ${fld("Alerta (dias antes)", `<input id="af-alert" type="number" min="0" max="365" value="${esc(d.alert_days || 0)}" class="${INPUT} mt-1" />`)}
             ${fld("Responsável", `<select id="af-resp" class="${INPUT} mt-1">${respOpts}</select>`)}
+            ${"reviewer_id" in d ? fld("Revisor (opcional)", `<select id="af-rev" class="${INPUT} mt-1"><option value=""></option>${st.people.map((p) => `<option value="${esc(p.id)}" ${d.reviewer_id === p.id ? "selected" : ""}>${esc(p.full_name || "—")}</option>`).join("")}</select>`) : ""}
             ${d.kanban_column_id !== undefined && kb.cols.length ? fld("Quadro Kanban", kbSelectHtml(d.kanban_column_id || null, "af-kb", INPUT + " mt-1")) : ""}
             <div data-af-extra class="sm:col-span-2 ${extra}">${fld("Local ou link (opcional)", `<input id="af-loc" type="text" maxlength="300" value="${esc(d.location || "")}" class="${INPUT} mt-1" />`)}</div>
             <details class="sm:col-span-2"><summary class="text-xs text-brand-slate cursor-pointer select-none">Envolver mais pessoas${d.participants.length ? ` (${d.participants.length})` : ""}</summary><div class="grid sm:grid-cols-2 gap-1 mt-2">${parts}</div></details>
@@ -1094,6 +1095,8 @@
             ${dd("Data", when)}
             ${dd("Horário", hours)}
             ${dd("Responsável", esc(resp))}
+            ${dd("Revisor", a.reviewer_id ? esc(personName(a.reviewer_id) || "—") : "")}
+            ${dd("Executado por", a.executor_id && a.executor_id !== a.responsible_id ? esc(personName(a.executor_id) || "—") : "")}
             ${dd("Envolvidos", others.length ? esc(others.join(", ")) : "")}
             ${dd("Prioridade", a.priority ? esc(PRIORITIES[a.priority] || a.priority) : "")}
             ${dd("Alerta", a.alert_days ? `${esc(a.alert_days)} ${a.alert_days === 1 ? "dia" : "dias"} antes` : "")}
@@ -1115,9 +1118,11 @@
 
   // ctx: { ctx: "detail"|"agenda", after, backTo, procTitle, toggle(id), getAct() }
   function openActDetails(a, ctx) {
-    st.amodal = { view: "detail", id: a.id, act: a, ctx: ctx?.ctx || "detail", process_id: a.process_id, after: ctx?.after || null, backTo: ctx?.backTo || null, procTitle: ctx?.procTitle || "", toggle: ctx?.toggle || null, getAct: ctx?.getAct || null, extra: ctx?.extra || null, onMove: ctx?.onMove || null, comments: null, cmDraft: "", cmDelArm: null };
+    const own = !!ctx?.extra; // o Kanban traz o próprio seletor de coluna; nos demais, o padrão
+    st.amodal = { view: "detail", id: a.id, act: a, ctx: ctx?.ctx || "detail", process_id: a.process_id, after: ctx?.after || null, backTo: ctx?.backTo || null, procTitle: ctx?.procTitle || "", toggle: ctx?.toggle || null, getAct: ctx?.getAct || null, extra: ctx?.extra || actColExtra, onMove: ctx?.onMove || actColMove, comments: null, cmDraft: "", cmDelArm: null };
     renderActModal();
     loadComments(st.amodal);
+    if (!own) actColLoad(a.id);
   }
 
   function renderActModal() {
@@ -1157,6 +1162,7 @@
         alert_days: alert, status: v("af-status") || "a_fazer",
         responsible_id: resp, responsible_label: toShared ? "contencioso" : null, participants, notes: nul(v("af-notes")),
         ...($("af-kb") ? { kanban_column_id: v("af-kb") || null } : {}),
+        ...($("af-rev") ? { reviewer_id: v("af-rev") || null } : {}),
       },
     };
   }
@@ -1475,6 +1481,7 @@
         if (error) throw error;
       }
       notifyDelegation(savedId, row, prev);
+      handoffAfterSave(savedId, row, prev);
       if (row.status === "concluida" && !wasDone) await logCompletion(row, m.process_id);
       st.amodal = null;
       renderActModal();
@@ -1489,7 +1496,7 @@
 
   // Avisa por e-mail quem recebeu a atividade (pessoa ou Contencioso). Só chama a função quando o
   // responsável é novo e não é a própria pessoa; falha no envio nunca atrapalha o salvamento.
-  async function notifyDelegation(id, row, prev) {
+  async function notifyDelegation(id, row, prev, reason) {
     try {
       if (!id) return;
       const key = row.responsible_id || (row.responsible_label ? "label:" + String(row.responsible_label).toLowerCase() : null);
@@ -1497,12 +1504,124 @@
       const prevKey = prev ? prev.responsible_id || (prev.responsible_label ? "label:" + String(prev.responsible_label).toLowerCase() : null) : null;
       if (key === prevKey) return;
       if (row.responsible_id && row.responsible_id === currentUser?.id) return;
-      const { data, error } = await sb.functions.invoke("activity-delegation-email", { body: { activity_id: id, schema: DB_SCHEMA || "public" } });
+      const { data, error } = await sb.functions.invoke("activity-delegation-email", { body: { activity_id: id, schema: DB_SCHEMA || "public", ...(reason ? { reason } : {}) } });
       if (error || (data && data.ok === false)) console.warn("Aviso por e-mail não enviado:", error?.message || data?.error);
       else if (data?.sent) flash(data.test ? "Aviso por e-mail enviado (teste: chegou só para você)." : "Aviso por e-mail enviado.");
     } catch (e) {
       console.warn("Aviso por e-mail:", e);
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // Fluxo do cartão no Kanban: Revisão (vai para o revisor) e Para protocolo (vai para a controladoria).
+  // O banco passa o cartão adiante (gatilho kanban_handoff); aqui só se pergunta o revisor, se faltar,
+  // e se manda o aviso por e-mail. Volta para o executor sem e-mail.
+  // --------------------------------------------------------------------------
+
+  function kbColKind(colId) {
+    const c = kb.cols.find((x) => x.id === colId);
+    const n = norm(c?.name || "");
+    return n.startsWith("revis") ? "revisao" : n.startsWith("para protocolo") ? "protocolo" : "";
+  }
+
+  function askReviewer(excludeId) {
+    return new Promise((resolve) => {
+      const ov = document.createElement("div");
+      ov.className = "fixed inset-0 z-[60] bg-black/40 flex items-start justify-center p-4";
+      ov.innerHTML = `<div class="card w-full max-w-sm mt-24" role="dialog" aria-modal="true" aria-label="Quem vai revisar?">
+        <h3 class="font-heading text-base font-semibold text-brand-navy mb-2">Quem vai revisar?</h3>
+        <p class="text-sm text-brand-slate mb-3">O cartão passa para essa pessoa, que recebe um aviso por e-mail.</p>
+        <select id="rv-pick" class="${INPUT}"><option value=""></option>${st.people.filter((p) => p.id !== excludeId).map((p) => `<option value="${esc(p.id)}">${esc(p.full_name || "—")}</option>`).join("")}</select>
+        <p id="rv-err" class="mt-2 text-sm text-rose-700 hidden">Escolha uma pessoa.</p>
+        <div class="mt-4 flex items-center gap-3"><button type="button" id="rv-ok" class="btn-primary">Mover para Revisão</button><button type="button" id="rv-no" class="text-sm text-brand-slate underline">Cancelar</button></div>
+      </div>`;
+      const done = (v) => { ov.remove(); resolve(v); };
+      ov.addEventListener("click", (e) => { if (e.target === ov) done(null); });
+      ov.querySelector("#rv-no").addEventListener("click", () => done(null));
+      ov.querySelector("#rv-ok").addEventListener("click", () => {
+        const v = ov.querySelector("#rv-pick").value;
+        if (!v) return void ov.querySelector("#rv-err").classList.remove("hidden");
+        done(v);
+      });
+      document.body.appendChild(ov);
+      ov.querySelector("#rv-pick").focus();
+    });
+  }
+
+  // Move o cartão de coluna. Devolve a linha atualizada, ou null se a pessoa desistiu de escolher o revisor.
+  async function moveCard(id, colId, cur) {
+    colId = colId || null;
+    const kind = colId ? kbColKind(colId) : "";
+    const patch = { kanban_column_id: colId };
+    if (kind === "revisao") {
+      if (cur.reviewer_id === undefined) {
+        const { data: r } = await db.from("process_activities").select("reviewer_id").eq("id", id).single();
+        cur.reviewer_id = r?.reviewer_id || null;
+      }
+      if (!cur.reviewer_id) {
+        await ensurePeople().catch(() => {});
+        const pick = await askReviewer(cur.responsible_id);
+        if (!pick) return null;
+        patch.reviewer_id = pick;
+      }
+    }
+    const { data, error } = await db.from("process_activities").update(patch).eq("id", id).select(KB_COLS).single();
+    if (error) throw error;
+    if (kind && data.responsible_id && data.responsible_id !== cur.responsible_id) notifyDelegation(id, data, { responsible_id: cur.responsible_id, responsible_label: cur.responsible_label }, kind);
+    return data;
+  }
+
+  // Salvou pelo formulário trocando a coluna: se o banco passou o cartão adiante, avisa a pessoa.
+  async function handoffAfterSave(id, row, prev) {
+    try {
+      if (!id || !prev || !row.kanban_column_id || row.kanban_column_id === (prev.kanban_column_id || null)) return;
+      const kind = kbColKind(row.kanban_column_id);
+      if (!kind) return;
+      const { data } = await db.from("process_activities").select("responsible_id,responsible_label").eq("id", id).single();
+      if (data && data.responsible_id && data.responsible_id !== (row.responsible_id || null)) {
+        notifyDelegation(id, data, { responsible_id: row.responsible_id || null, responsible_label: row.responsible_label || null }, kind);
+      }
+    } catch (e) {
+      console.warn("Aviso de revisão/protocolo:", e);
+    }
+  }
+
+  // Seletor "Coluna do Kanban" nos detalhes de qualquer atividade (Meu dia, Agenda, processo).
+  function actColExtra() {
+    const m = st.amodal;
+    const a = (m && ((m.getAct && m.getAct()) || m.act)) || {};
+    if (!kb.cols.length || a.kanban_column_id === undefined) return "";
+    return `<label class="text-xs text-brand-slate block mt-4">Coluna do Kanban${kbSelectHtml(a.kanban_column_id || null, "kb-move", INPUT + " mt-1", true)}</label>`;
+  }
+
+  async function actColMove(val) {
+    const m = st.amodal;
+    if (!m || m.view !== "detail") return;
+    const a = (m.getAct && m.getAct()) || m.act;
+    val = val || null;
+    if ((a.kanban_column_id || null) === val) return;
+    try {
+      const data = await moveCard(m.id, val, a);
+      if (!data) return void (st.amodal === m && renderActModal());
+      Object.assign(a, data);
+      if (st.amodal === m) renderActModal();
+      if (m.after) m.after();
+    } catch (e) {
+      flash("Não foi possível mover a atividade: " + (e.message || e), "error");
+      if (st.amodal === m) renderActModal();
+    }
+  }
+
+  async function actColLoad(id) {
+    try {
+      await kbEnsureCols();
+      const { data } = await db.from("process_activities").select("kanban_column_id,responsible_id,responsible_label,reviewer_id,executor_id").eq("id", id).single();
+      const m = st.amodal;
+      if (!m || m.view !== "detail" || m.id !== id || !data) return;
+      const a = (m.getAct && m.getAct()) || m.act;
+      Object.assign(a, data);
+      renderActModal();
+    } catch (e) { /* sem o seletor de coluna: segue */ }
   }
 
   async function toggleActivity(id) {
@@ -2963,7 +3082,7 @@
   // Agenda: visões em lista, por dia, por semana e por mês, com os filtros do Astrea
   // --------------------------------------------------------------------------
 
-  const AG_COLS = "id,process_id,kind,title,due_date,due_time,end_date,end_time,status,priority,alert_days,location,notes,responsible_id,participants,created_by,tags,responsible_label,context_label,completed_at,completed_by,kanban_column_id";
+  const AG_COLS = "id,process_id,kind,title,due_date,due_time,end_date,end_time,status,priority,alert_days,location,notes,responsible_id,participants,created_by,tags,responsible_label,context_label,completed_at,completed_by,kanban_column_id,reviewer_id,executor_id";
   const AG_STATUS = { open: "Em aberto", done: "Concluídas", cancel: "Canceladas", all: "Todas" };
   const AG_ATTRIB = { resp: "Responsáveis", env: "Envolvidos", criou: "Quem criou" };
   const AG_PERIOD = { next30: "Atrasadas e próximos 30 dias", today: "Hoje", week: "Esta semana", month: "Este mês", all: "Todas as datas", custom: "Escolher datas…" };
@@ -3720,8 +3839,8 @@
     if (!a || (a.kanban_column_id || null) === colId) return;
     const wasDone = a.status === "concluida";
     try {
-      const { data, error } = await db.from("process_activities").update({ kanban_column_id: colId }).eq("id", id).select(KB_COLS).single();
-      if (error) throw error;
+      const data = await moveCard(id, colId, a);
+      if (!data) { kbPaintBoard(); return; } // desistiu de escolher o revisor: o cartão fica onde estava
       kbApply(a, data);
       if (data.status === "concluida" && !wasDone) await logCompletion(data, data.process_id).catch(() => {});
       kbPaintBoard();
