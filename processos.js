@@ -2472,7 +2472,7 @@
         }
       }
       Object.assign(tsm, {
-        open: true, editId: x.id, editRow: x, locked: x.status !== "lancado",
+        open: true, editId: x.id, editRow: x, locked: x.status === "faturado_recebido",
         lines: [{ date: String(x.work_date).slice(0, 10), dur: `${Math.floor(x.minutes / 60)}:${String(x.minutes % 60).padStart(2, "0")}`, typeId: x.type_id || "", kind: x.kind || "", desc: x.description || "" }],
         proc: ep, client: ep?.client_name || x.context_label || "", respId: x.user_id || currentUser?.id || null, err: "", saving: false, pq: "", pOpen: false,
       });
@@ -2537,7 +2537,7 @@
           <datalist id="dl-tsm-clients">${tsmClients().map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>
           <h3 class="font-heading text-xl font-semibold text-brand-navy">${tsm.editId ? (tsm.locked ? "Timesheet lançado" : "Editar timesheet") : "Adicionar timesheet"}</h3>
           ${tsm.editId
-            ? `<p class="text-sm text-brand-slate mt-2 pb-2 border-b border-slate-200">Situação: ${tsStatusChip(tsm.editRow?.status)}</p>${tsm.locked ? `<p class="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-3">Este lançamento já foi faturado e não pode ser editado aqui. Para alterar, desfaça o faturamento do mês (Timesheet, Fechamento do mês).</p>` : ""}`
+            ? `<p class="text-sm text-brand-slate mt-2 pb-2 border-b border-slate-200">Situação: ${tsStatusChip(tsm.editRow?.status)}</p>${tsm.locked ? `<p class="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-3">Este lançamento já foi faturado e recebido, por isso não pode ser editado aqui. Para alterar, desfaça o faturamento do mês (Timesheet, Fechamento do mês).</p>` : tsm.editRow?.status === "faturado" ? `<p class="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-3">Este lançamento já está em uma fatura. Você pode editar, mas o valor da fatura já gerada não muda sozinho: para refletir a alteração, desfaça o faturamento do mês e fature de novo (Timesheet, Fechamento do mês).</p>` : ""}`
             : `<p id="tsm-total" class="text-sm text-brand-slate mt-2 pb-2 border-b border-slate-200">${tsm.lines.length} timesheet(s) / ${hhmm(tsmTotal())}</p>`}
           <div ${tsm.locked ? "inert" : ""} class="${tsm.locked ? "opacity-70" : ""}">${tsm.lines.map(lineHtml).join("")}</div>
           <div class="${tsm.editId ? "hidden" : "flex"} items-center gap-2 py-3 border-t border-slate-200">
@@ -2661,14 +2661,15 @@
     renderTsModal();
     if (tsm.editId) {
       try {
-        if (tsm.locked) throw new Error("lançamento já faturado");
+        if (tsm.locked) throw new Error("lançamento já faturado e recebido");
+        const wasBilled = tsm.editRow?.status === "faturado";
         const upd = { ...rows[0], process_id: tsm.proc ? tsm.proc.id : null, context_label: tsm.proc ? null : client, user_id: tsm.respId };
-        const { data, error } = await db.from("process_timesheets").update(upd).eq("id", tsm.editId).eq("status", "lancado").select("id");
+        const { data, error } = await db.from("process_timesheets").update(upd).eq("id", tsm.editId).in("status", ["lancado", "faturado"]).select("id");
         if (error) throw error;
-        if (!data || !data.length) throw new Error("este lançamento mudou de situação (já foi faturado) ou não existe mais");
+        if (!data || !data.length) throw new Error("este lançamento mudou de situação (já foi faturado e recebido) ou não existe mais");
         tsm.open = false; tsm.saving = false; tsm.editId = null; tsm.editRow = null;
         renderTsModal();
-        try { flash("Lançamento atualizado."); } catch (_) {}
+        try { flash(wasBilled ? "Lançamento atualizado. Ele já estava em uma fatura: para a fatura refletir a mudança, desfaça o faturamento do mês e fature de novo." : "Lançamento atualizado."); } catch (_) {}
         if (st.view === "detail" && st.openId && $("proc-body")?.offsetParent) await refreshDetail().catch(() => {});
         if (tsv.loaded && $("ts-root")?.offsetParent) await refreshTimesheet();
         if (md.loaded) loadMeuDia().then(() => mdPaint()).catch(() => {});
@@ -3189,6 +3190,7 @@
 
   const isoAdd = (iso, n) => { const d = new Date(iso + "T00:00:00"); d.setDate(d.getDate() + n); return toISODate(d); };
   const mondayOf = (iso) => toISODate(getMondayOfWeek(new Date(iso + "T00:00:00")));
+  const sundayOf = (iso) => isoAdd(iso, -new Date(iso + "T00:00:00").getDay());
   const monthStart = (iso) => iso.slice(0, 8) + "01";
   const monthEnd = (iso) => toISODate(new Date(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)), 0));
   const actLast = (a) => (a.end_date && a.end_date > a.due_date ? a.end_date : a.due_date);
@@ -3203,7 +3205,7 @@
     const t = todayISO();
     if (ag.view === "day") return [ag.anchor, ag.anchor];
     if (ag.view === "week") { const m = mondayOf(ag.anchor); return [m, isoAdd(m, 6)]; }
-    if (ag.view === "month") return [mondayOf(monthStart(ag.anchor)), isoAdd(mondayOf(monthEnd(ag.anchor)), 6)];
+    if (ag.view === "month") return [sundayOf(monthStart(ag.anchor)), isoAdd(sundayOf(monthEnd(ag.anchor)), 6)];
     switch (ag.period) {
       case "today": return [t, t];
       case "week": { const m = mondayOf(t); return [m, isoAdd(m, 6)]; }
@@ -3419,7 +3421,7 @@
     const [from, to] = agRange();
     const t = todayISO();
     const cur = ag.anchor.slice(0, 7);
-    const head = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"].map((w) => `<div class="ag-wd">${w}</div>`).join("");
+    const head = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"].map((w) => `<div class="ag-wd">${w}</div>`).join("");
     let cells = "";
     for (let d = from; d <= to; d = isoAdd(d, 1)) {
       const list = acts.filter((a) => onDay(a, d)).sort(dayCmp);
