@@ -325,8 +325,11 @@
   // Em cada dia, o prazo vem primeiro; depois as demais por horário.
   const kindRank = (k) => (k === "prazo" ? 0 : 1);
   const timeKey = (a) => (a.due_time ? String(a.due_time).slice(0, 5) : "");
-  const dayCmp = (a, b) => kindRank(a.kind) - kindRank(b.kind) || (timeKey(a) < timeKey(b) ? -1 : timeKey(a) > timeKey(b) ? 1 : a.id - b.id);
+  // Concluída (ou cancelada) desce para o fim da fila: abertas primeiro, depois as já resolvidas.
+  const closedRank = (a) => (a.status === "a_fazer" || a.status === "em_andamento" ? 0 : 1);
+  const dayCmp = (a, b) => closedRank(a) - closedRank(b) || kindRank(a.kind) - kindRank(b.kind) || (timeKey(a) < timeKey(b) ? -1 : timeKey(a) > timeKey(b) ? 1 : a.id - b.id);
   const actCmp = (a, b) => (a.due_date < b.due_date ? -1 : a.due_date > b.due_date ? 1 : dayCmp(a, b));
+  const actCmpDoneLast = (a, b) => closedRank(a) - closedRank(b) || actCmp(a, b);
   const OPEN_ST = ["a_fazer", "em_andamento"];
   const isOpenSt = (a) => OPEN_ST.includes(a.status);
   const midnightDate = () => new Date(todayISO() + "T00:00:00");
@@ -677,7 +680,7 @@
     const open = d.activities.filter(isOpenSt).sort(byDue);
     const done = d.activities.filter((a) => !isOpenSt(a)).sort((a, b) => b.due_date.localeCompare(a.due_date));
     // Quem acabou de concluir continua vendo a atividade (riscada) em "Em aberto" até o fim do dia.
-    const openShown = d.activities.filter((a) => isOpenSt(a) || doneToday(a)).sort(byDue);
+    const openShown = d.activities.filter((a) => isOpenSt(a) || doneToday(a)).sort(actCmpDoneLast);
     const list = st.actFilter === "concluidas" ? done : openShown;
     const seg = (k, l) => `<button type="button" data-act-filter="${k}" class="px-3 py-1.5 text-sm rounded-full ${st.actFilter === k ? "bg-brand-navy text-white" : "text-brand-slate hover:bg-slate-100"}">${l}</button>`;
     const rows = list.length
@@ -2351,7 +2354,7 @@
       db.from("process_timesheets").select("minutes,work_date").eq("user_id", uid).gte("work_date", mondayISO(0)).lte("work_date", mondayISO(6)),
     ]);
     if (ts.error) throw ts.error;
-    md.acts = acts.sort(actCmp);
+    md.acts = acts.sort(actCmpDoneLast);
     md.procs = await procTitles(acts.map((a) => a.process_id));
     await loadCitations(uid);
     await loadHubInfo();
@@ -3530,15 +3533,16 @@
     const t = todayISO();
     const groups = [];
     const lateOn = ag.status === "open" && !opts?.single;
-    const pastAll = lateOn ? acts.filter((a) => a.due_date < t) : [];
-    const late = pastAll.filter(isOpenSt);
-    const doneOld = pastAll.filter((a) => !isOpenSt(a));
+    // Concluídas hoje (de qualquer data) ficam juntas no fim da lista, riscadas.
+    const doneAll = lateOn ? acts.filter((a) => !isOpenSt(a)) : [];
+    const live = lateOn ? acts.filter(isOpenSt) : acts;
+    const late = lateOn ? live.filter((a) => a.due_date < t) : [];
     if (late.length) groups.push({ head: `Atrasadas (${late.length})`, tone: "text-rose-700", items: late });
-    if (doneOld.length) groups.push({ head: `Concluídas hoje (${doneOld.length})`, tone: "text-emerald-700", items: doneOld });
-    const rest = lateOn ? acts.filter((a) => a.due_date >= t) : acts;
+    const rest = lateOn ? live.filter((a) => a.due_date >= t) : acts;
     const byDay = new Map();
     rest.forEach((a) => { if (!byDay.has(a.due_date)) byDay.set(a.due_date, []); byDay.get(a.due_date).push(a); });
     byDay.forEach((items, d) => groups.push({ head: dayHeading(d), tone: d === t ? "text-amber-700" : "text-brand-navy", items, hideHead: opts?.single }));
+    if (doneAll.length) groups.push({ head: `Concluídas hoje (${doneAll.length})`, tone: "text-emerald-700", items: doneAll });
     let left = ag.shown;
     let cut = false;
     const html = groups.map((g) => {
