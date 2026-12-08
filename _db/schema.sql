@@ -2830,3 +2830,16 @@ alter table public.internal_requests add constraint internal_requests_finance_ch
 );
 alter table public.internal_requests drop constraint if exists internal_requests_pagamento_check;
 alter table public.internal_requests add constraint internal_requests_pagamento_check check (kind <> 'pagamento' or due_date is not null);
+
+-- ============================================================================
+-- 57. Tarefa recorrente (série)
+-- ----------------------------------------------------------------------------
+-- Cada repetição é uma tarefa normal; as da mesma série compartilham series_id.
+-- Edição e exclusão perguntam: só esta, esta e as futuras, ou todas.
+-- ============================================================================
+
+alter table public.process_activities
+  add column if not exists series_id uuid;
+
+create index if not exists process_activities_series_idx
+  on public.process_activities (series_id, due_date) where series_id is not null;
