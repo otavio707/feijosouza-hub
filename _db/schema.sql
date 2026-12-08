@@ -2843,3 +2843,27 @@ alter table public.process_activities
 
 create index if not exists process_activities_series_idx
   on public.process_activities (series_id, due_date) where series_id is not null;
+
+-- ============================================================================
+-- 58. Cronômetro do timesheet
+-- ----------------------------------------------------------------------------
+-- Um cronômetro por pessoa (user_id é a chave). Começa a contar na hora, sem
+-- processo; o processo, caso ou cliente é escolhido ao lançar as horas.
+-- stopped_at preenchido = parado, aguardando lançar ou descartar.
+-- Cada pessoa só enxerga e mexe no próprio cronômetro.
+-- ============================================================================
+
+create table if not exists public.timesheet_timers (
+  user_id uuid primary key default auth.uid() references public.profiles(id) on delete cascade,
+  started_at timestamptz not null default now(),
+  stopped_at timestamptz
+);
+
+alter table public.timesheet_timers enable row level security;
+
+drop policy if exists own_timer on public.timesheet_timers;
+create policy own_timer on public.timesheet_timers for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+grant select, insert, update, delete on table public.timesheet_timers to authenticated;
