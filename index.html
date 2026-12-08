@@ -19,7 +19,7 @@
      https://www.npmjs.com/package/@supabase/supabase-js antes de trocar o
      número abaixo. -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.116.0" integrity="sha384-JBR+x8blGwjDRO63aHCGiZMD4VNiTR4ZUGA+N6ZKLf3zNt1fK8IBpcgPaMrxqWBp" crossorigin="anonymous"></script>
-<link rel="stylesheet" href="style.css?v=p1" />
+<link rel="stylesheet" href="style.css?v=p2" />
 <link rel="stylesheet" href="tailwind.css?v=p1" />
 <meta name="robots" content="noindex, nofollow" />
 </head>
@@ -98,6 +98,11 @@
         <div id="pending-requests-alert" class="hidden mb-6 flex items-center justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
           <p id="pending-requests-alert-text" class="text-sm text-amber-800"></p>
           <button type="button" data-goto="pedidos" class="text-sm font-medium text-amber-800 underline shrink-0">Ver pedidos</button>
+        </div>
+
+        <div id="finance-requests-alert" class="hidden mb-6 flex items-center justify-between gap-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3">
+          <p id="finance-requests-alert-text" class="text-sm text-sky-900"></p>
+          <button type="button" id="finance-requests-alert-btn" class="text-sm font-medium text-sky-900 underline shrink-0">Ver pedidos do financeiro</button>
         </div>
 
         <div id="half-day-alert" class="hidden mb-6 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3">
@@ -482,11 +487,18 @@
               <option value="ti">TI</option>
               <option value="compras">Compras</option>
               <option value="reembolso">Reembolso</option>
+              <option value="nota_fiscal">Nota Fiscal (pedir emissão)</option>
+              <option value="pagamento">Conta para pagamento</option>
             </select>
             <input id="req-title" type="text" maxlength="200" placeholder="Assunto" class="border border-slate-200 rounded-lg px-3 py-2 text-sm" />
+            <input id="req-party" type="text" maxlength="200" placeholder="Cliente" class="hidden border border-slate-200 rounded-lg px-3 py-2 text-sm" />
             <div id="req-amount-wrap" class="hidden">
               <input id="req-amount" type="text" inputmode="decimal" maxlength="14" placeholder="Valor (R$)" class="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full" />
             </div>
+            <label id="req-due-wrap" class="hidden text-xs text-brand-slate">Vencimento
+              <input id="req-due" type="date" class="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full mt-1" />
+            </label>
+            <input id="req-paycode" type="text" maxlength="300" placeholder="Linha digitável ou chave PIX (opcional)" class="hidden border border-slate-200 rounded-lg px-3 py-2 text-sm sm:col-span-2" />
           </div>
           <textarea id="req-description" rows="3" maxlength="5000" placeholder="Detalhes do pedido" class="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full mt-3"></textarea>
           <label class="block text-xs text-brand-slate mt-3"><span id="req-file-label">Anexo opcional (PDF ou imagem, até 10 MB)</span>
@@ -513,6 +525,9 @@
             <option value="ti">TI</option>
             <option value="compras">Compras</option>
             <option value="reembolso">Reembolso</option>
+            <option value="financeiro">Financeiro (notas e contas)</option>
+            <option value="nota_fiscal">Nota Fiscal</option>
+            <option value="pagamento">Conta para pagamento</option>
           </select>
         </div>
 
@@ -713,10 +728,10 @@
   </div>
 
   <script src="config.js"></script>
-  <script src="app.js?v=p4"></script>
+  <script src="app.js?v=p5"></script>
   <script src="comercial.js?v=p1"></script>
   <script src="financeiro.js?v=p1"></script>
-  <script src="processos.js?v=p9"></script>
+  <script src="processos.js?v=p10"></script>
   <script src="relatorios.js?v=p1"></script>
 </body>
 </html>

@@ -290,8 +290,8 @@
   const ACT_KINDS = {
     prazo: { label: "Prazo", done: "Prazo concluído", badge: "bg-rose-50 text-rose-700 border-rose-200" },
     audiencia: { label: "Audiência", done: "Audiência concluída", badge: "bg-violet-50 text-violet-700 border-violet-200" },
-    evento: { label: "Evento", done: "Evento concluído", badge: "bg-sky-50 text-sky-700 border-sky-200" },
-    tarefa: { label: "Tarefa", done: "Tarefa concluída", badge: "bg-slate-50 text-slate-700 border-slate-200" },
+    evento: { label: "Evento", done: "Evento concluído", badge: "act-badge-evento" },
+    tarefa: { label: "Tarefa", done: "Tarefa concluída", badge: "act-badge-tarefa" },
   };
   const ACT_STATUS = { a_fazer: "A fazer", em_andamento: "Em andamento", concluida: "Concluída", cancelada: "Cancelada" };
   const PRIORITIES = { alta: "Alta", media: "Média", baixa: "Baixa" };
@@ -2050,16 +2050,17 @@
     try {
       await ensurePeople().catch(() => {});
       const since = new Date(Date.now() - 14 * 86400000).toISOString();
-      const { data, error } = await db.from("activity_comments").select("id,activity_id,author_id,body,created_at").contains("mentions", [uid]).neq("author_id", uid).gte("created_at", since).order("created_at", { ascending: false }).limit(8);
+      const { data, error } = await db.from("activity_comments").select("id,activity_id,author_id,body,created_at").contains("mentions", [uid]).neq("author_id", uid).gte("created_at", since).order("created_at", { ascending: false }).limit(40);
       if (error) throw error;
       const rows = data || [];
       if (!rows.length) return;
       const ids = [...new Set(rows.map((c) => c.activity_id))];
       const acts = await db.from("process_activities").select("*").in("id", ids);
       if (acts.error) throw acts.error;
-      (acts.data || []).forEach((a) => md.citeActs.set(a.id, a));
-      md.citeProcs = await procTitles((acts.data || []).map((a) => a.process_id));
-      md.cites = rows.filter((c) => md.citeActs.has(c.activity_id));
+      // Só vale citação de atividade ainda aberta: ao concluir ou cancelar, ela sai da lista (se reabrir, volta).
+      (acts.data || []).filter((a) => a.status === "a_fazer" || a.status === "em_andamento").forEach((a) => md.citeActs.set(a.id, a));
+      md.citeProcs = await procTitles([...md.citeActs.values()].map((a) => a.process_id));
+      md.cites = rows.filter((c) => md.citeActs.has(c.activity_id)).slice(0, 8);
     } catch (e) {
       console.warn("Citações:", e);
       md.cites = [];
