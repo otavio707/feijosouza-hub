@@ -352,6 +352,14 @@
     const r = m % 60;
     return h ? (r ? `${h}h${String(r).padStart(2, "0")}` : `${h}h`) : `${r}min`;
   }
+  // Máscara da duração: só números viram H:MM ou HH:MM (os dois pontos entram sozinhos; 130 vira 1:30).
+  // Se a pessoa digita letras (1h30, 45min), o texto fica como ela escreveu.
+  function maskDur(text) {
+    const d = String(text || "").replace(/\D/g, "").replace(/^0+/, "").slice(0, 4);
+    if (!d) return /\d/.test(String(text || "")) ? "0:00" : "";
+    const pd = d.padStart(3, "0");
+    return pd.slice(0, -2) + ":" + pd.slice(-2);
+  }
   // Aceita "1:30", "01:30", "1h30", "2h" e "45min".
   function parseDuration(text) {
     const s = String(text || "").trim().toLowerCase().replace(/\s+/g, "");
@@ -707,7 +715,7 @@
     const form = `<div class="mb-4"><button type="button" data-proc="ts-add" class="btn-primary">+ Lançar horas</button></div>`;
     const rows = d.timesheets.length
       ? d.timesheets.map((x) => `
-        <tr class="border-t border-slate-100 align-top">
+        <tr class="border-t border-slate-100 align-top cursor-pointer hover:bg-slate-50" data-ts-edit="${x.id}" title="Abrir este lançamento">
           <td class="px-3 py-2 text-sm whitespace-nowrap">${esc(formatDateBR(x.work_date))}</td>
           <td class="px-3 py-2 text-sm">${esc(personName(x.user_id) || "—")}</td>
           <td class="px-3 py-2 text-sm">${x.kind ? `<span class="block text-xs text-brand-slate">${esc(x.kind)}</span>` : ""}${esc(x.description)}</td>
@@ -1761,6 +1769,7 @@
     if ((n = q("[data-proc-folder]"))) return "#processos/pasta/" + encodeURIComponent(n.dataset.procFolder);
     if ((n = q("[data-proc-open]"))) return "#processos/" + Number(n.dataset.procOpen);
     if ((n = q("[data-tsv-open]"))) return "#processos/" + Number(n.dataset.tsvOpen);
+    if ((n = q("[data-tsv-edit]"))) return viaAct(tsv.rows.find((x) => x.id === Number(n.dataset.tsvEdit)));
     if ((n = q("[data-md-open]"))) return viaAct(md.acts.find((x) => x.id === Number(n.dataset.mdOpen)));
     if ((n = q("[data-ag-open]"))) return viaAct(agFind(Number(n.dataset.agOpen)));
     if ((n = q("[data-kb-card]"))) return viaAct(kbFind(Number(n.dataset.kbCard)));
@@ -1907,6 +1916,11 @@
       }
       const aa = t.closest("[data-act-add]");
       if (aa) { aa.closest("details")?.removeAttribute("open"); return openActForm(null, aa.dataset.actAdd); }
+      const tse = t.closest("[data-ts-edit]");
+      if (tse && !t.closest("[data-ts-del]")) {
+        const row = st.detail?.timesheets.find((x) => x.id === Number(tse.dataset.tsEdit));
+        if (row) return void openTsModal({ edit: row });
+      }
       const tsd = t.closest("[data-ts-del]");
       if (tsd) return void deleteTimesheet(Number(tsd.dataset.tsDel));
       const fol = t.closest("[data-proc-folder]");
@@ -2418,7 +2432,7 @@
   // --------------------------------------------------------------------------
   // Adicionar timesheet (modelo do Astrea): várias linhas de horas, com processo/caso, cliente e responsável
   // --------------------------------------------------------------------------
-  const tsm = { open: false, lines: [], proc: null, client: "", respId: null, err: "", saving: false, pq: "", pOpen: false };
+  const tsm = { open: false, lines: [], proc: null, client: "", respId: null, err: "", saving: false, pq: "", pOpen: false, editId: null, editRow: null, locked: false };
   const tsmLine = (prev) => ({
     date: prev?.date || todayISO(),
     dur: "",
@@ -2446,9 +2460,28 @@
     } catch (e) {
       return alert("Não foi possível abrir o lançamento de horas: " + (e.message || e));
     }
+    if (opts.edit) {
+      // Abre um lançamento já feito: dá para ver e editar (se ainda não foi faturado).
+      const x = opts.edit;
+      let ep = null;
+      if (x.process_id != null) {
+        ep = st.list.find((r) => r.id === x.process_id) || (st.detail?.process?.id === x.process_id ? st.detail.process : null) || tsv.procs.get(x.process_id) || null;
+        if (!ep) {
+          const { data } = await db.from("processes").select("id,title,cnj_number,client_name,kind").eq("id", x.process_id).maybeSingle();
+          ep = data || null;
+        }
+      }
+      Object.assign(tsm, {
+        open: true, editId: x.id, editRow: x, locked: x.status !== "lancado",
+        lines: [{ date: String(x.work_date).slice(0, 10), dur: `${Math.floor(x.minutes / 60)}:${String(x.minutes % 60).padStart(2, "0")}`, typeId: x.type_id || "", kind: x.kind || "", desc: x.description || "" }],
+        proc: ep, client: ep?.client_name || x.context_label || "", respId: x.user_id || currentUser?.id || null, err: "", saving: false, pq: "", pOpen: false,
+      });
+      renderTsModal();
+      return;
+    }
     let p = opts.processId != null ? st.list.find((r) => r.id === opts.processId) : null;
     if (!p && opts.processId != null && st.detail?.process?.id === opts.processId) p = st.detail.process;
-    Object.assign(tsm, { open: true, lines: [tsmLine()], proc: p || null, client: p?.client_name || "", respId: currentUser?.id || null, err: "", saving: false, pq: "", pOpen: false });
+    Object.assign(tsm, { open: true, editId: null, editRow: null, locked: false, lines: [tsmLine()], proc: p || null, client: p?.client_name || "", respId: currentUser?.id || null, err: "", saving: false, pq: "", pOpen: false });
     renderTsModal();
     tsmHost().querySelector('[data-f="dur"]')?.focus();
   }
@@ -2499,18 +2532,20 @@
       </div>`;
     host.innerHTML = `
       <div class="fixed inset-0 z-50 bg-black/40 overflow-y-auto p-4">
-        <div class="card w-full max-w-5xl mx-auto mt-8 mb-8" role="dialog" aria-modal="true" aria-label="Adicionar timesheet">
+        <div class="card w-full max-w-5xl mx-auto mt-8 mb-8" role="dialog" aria-modal="true" aria-label="${tsm.editId ? (tsm.locked ? "Timesheet lançado" : "Editar timesheet") : "Adicionar timesheet"}">
           <datalist id="dl-tsm-kinds">${TS_SUGGESTIONS.map((k) => `<option value="${esc(k)}"></option>`).join("")}</datalist>
           <datalist id="dl-tsm-clients">${tsmClients().map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>
-          <h3 class="font-heading text-xl font-semibold text-brand-navy">Adicionar timesheet</h3>
-          <p id="tsm-total" class="text-sm text-brand-slate mt-2 pb-2 border-b border-slate-200">${tsm.lines.length} timesheet(s) / ${hhmm(tsmTotal())}</p>
-          <div>${tsm.lines.map(lineHtml).join("")}</div>
-          <div class="flex items-center gap-2 py-3 border-t border-slate-200">
+          <h3 class="font-heading text-xl font-semibold text-brand-navy">${tsm.editId ? (tsm.locked ? "Timesheet lançado" : "Editar timesheet") : "Adicionar timesheet"}</h3>
+          ${tsm.editId
+            ? `<p class="text-sm text-brand-slate mt-2 pb-2 border-b border-slate-200">Situação: ${tsStatusChip(tsm.editRow?.status)}</p>${tsm.locked ? `<p class="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-3">Este lançamento já foi faturado e não pode ser editado aqui. Para alterar, desfaça o faturamento do mês (Timesheet, Fechamento do mês).</p>` : ""}`
+            : `<p id="tsm-total" class="text-sm text-brand-slate mt-2 pb-2 border-b border-slate-200">${tsm.lines.length} timesheet(s) / ${hhmm(tsmTotal())}</p>`}
+          <div ${tsm.locked ? "inert" : ""} class="${tsm.locked ? "opacity-70" : ""}">${tsm.lines.map(lineHtml).join("")}</div>
+          <div class="${tsm.editId ? "hidden" : "flex"} items-center gap-2 py-3 border-t border-slate-200">
             <button type="button" data-tsm-add="1" class="px-4 py-2 text-sm font-medium rounded-lg border border-sky-500 text-sky-700 hover:bg-sky-50">ADICIONAR</button>
             <input id="tsm-n" type="number" min="1" max="20" value="1" class="${INPUT} !w-16 text-center" aria-label="Quantidade de linhas" />
             <span class="text-sm text-brand-slate">linha(s)</span>
           </div>
-          <div class="grid gap-3 sm:grid-cols-3 pt-3 border-t border-slate-200">
+          <div ${tsm.locked ? "inert" : ""} class="grid gap-3 sm:grid-cols-3 pt-3 border-t border-slate-200 ${tsm.locked ? "opacity-70" : ""}">
             <div class="text-xs text-brand-slate">Processo, caso ou atendimento*<div id="tsm-proc" class="relative mt-1">${tsmProcHtml()}</div></div>
             <label class="text-xs text-brand-slate">Cliente*<input id="tsm-client" type="text" list="dl-tsm-clients" value="${esc(tsm.client)}" placeholder="Digite o nome do cliente" autocomplete="off" class="${INPUT} mt-1" /></label>
             <label class="text-xs text-brand-slate">Responsável*<select id="tsm-resp" class="${INPUT} mt-1">${st.people.map((p) => `<option value="${esc(p.id)}" ${p.id === tsm.respId ? "selected" : ""}>${esc(p.full_name || "—")}</option>`).join("")}</select></label>
@@ -2518,8 +2553,9 @@
           <p class="text-xs text-brand-slate mt-2">Duração em horas e minutos: 1:30, 1h30, 2h ou 45min. Sem processo, informe só o cliente e o lançamento fica avulso.</p>
           <p id="tsm-error" class="mt-2 text-sm text-rose-700 ${tsm.err ? "" : "hidden"}">${esc(tsm.err)}</p>
           <div class="mt-4 flex justify-end items-center gap-4">
-            <button type="button" data-tsm-cancel="1" class="text-sm font-medium text-sky-700 uppercase tracking-wide">Cancelar</button>
-            <button type="button" data-tsm-save="1" class="btn-primary" ${tsm.saving ? "disabled" : ""}>${tsm.saving ? "Salvando…" : "SALVAR"}</button>
+            ${tsm.editRow?.process_id ? `<button type="button" data-tsm-open-proc="1" class="text-sm underline text-brand-slate mr-auto">Abrir o processo ou caso</button>` : ""}
+            <button type="button" data-tsm-cancel="1" class="text-sm font-medium text-sky-700 uppercase tracking-wide">${tsm.locked ? "Fechar" : "Cancelar"}</button>
+            ${tsm.locked ? "" : `<button type="button" data-tsm-save="1" class="btn-primary" ${tsm.saving ? "disabled" : ""}>${tsm.saving ? "Salvando…" : tsm.editId ? "SALVAR ALTERAÇÕES" : "SALVAR"}</button>`}
           </div>
         </div>
       </div>`;
@@ -2551,6 +2587,7 @@
     host.addEventListener("input", (e) => {
       const t = e.target;
       if (t.dataset.tsl != null) {
+        if (t.dataset.f === "dur" && !/[a-z]/i.test(t.value)) t.value = maskDur(t.value);
         const l = tsm.lines[Number(t.dataset.tsl)];
         if (l) l[t.dataset.f] = t.value;
         if (t.dataset.f === "dur") { const el = $("tsm-total"); if (el) el.textContent = `${tsm.lines.length} timesheet(s) / ${hhmm(tsmTotal())}`; }
@@ -2590,6 +2627,12 @@
       }
       const del = t.closest("[data-tsm-del]");
       if (del) { tsmSync(); tsm.lines.splice(Number(del.dataset.tsmDel), 1); return void renderTsModal(); }
+      if (t.closest("[data-tsm-open-proc]")) {
+        const pid = tsm.editRow?.process_id;
+        closeTsModal();
+        if (pid && !(st.view === "detail" && st.openId === pid && $("proc-body")?.offsetParent)) openFromHome(pid, null, null, "timesheet");
+        return;
+      }
       if (t.closest("[data-tsm-cancel]")) return void closeTsModal();
       if (t.closest("[data-tsm-save]")) return void saveTsModal();
       if (tsm.pOpen && !t.closest("#tsm-proc")) { tsm.pOpen = false; tsmPaintProc(); }
@@ -2616,6 +2659,26 @@
     tsmErr("");
     tsm.saving = true;
     renderTsModal();
+    if (tsm.editId) {
+      try {
+        if (tsm.locked) throw new Error("lançamento já faturado");
+        const upd = { ...rows[0], process_id: tsm.proc ? tsm.proc.id : null, context_label: tsm.proc ? null : client, user_id: tsm.respId };
+        const { data, error } = await db.from("process_timesheets").update(upd).eq("id", tsm.editId).eq("status", "lancado").select("id");
+        if (error) throw error;
+        if (!data || !data.length) throw new Error("este lançamento mudou de situação (já foi faturado) ou não existe mais");
+        tsm.open = false; tsm.saving = false; tsm.editId = null; tsm.editRow = null;
+        renderTsModal();
+        try { flash("Lançamento atualizado."); } catch (_) {}
+        if (st.view === "detail" && st.openId && $("proc-body")?.offsetParent) await refreshDetail().catch(() => {});
+        if (tsv.loaded && $("ts-root")?.offsetParent) await refreshTimesheet();
+        if (md.loaded) loadMeuDia().then(() => mdPaint()).catch(() => {});
+      } catch (e) {
+        tsm.saving = false;
+        renderTsModal();
+        tsmErr("Não foi possível salvar: " + (e.message || e));
+      }
+      return;
+    }
     try {
       const payload = rows.map((r) => ({ ...r, process_id: tsm.proc ? tsm.proc.id : null, context_label: tsm.proc ? null : client, user_id: tsm.respId }));
       const { error } = await db.from("process_timesheets").insert(payload);
@@ -3000,7 +3063,7 @@
           const p = tsv.procs.get(r.process_id);
           const client = r.process_id ? p?.client_name || "—" : r.context_label || "—";
           const proc = r.process_id ? p?.title || "—" : "Sem processo (avulso)";
-          return `<tr class="border-t border-slate-100 align-top ${r.process_id ? "cursor-pointer hover:bg-slate-50" : ""}" ${r.process_id ? `data-tsv-open="${r.process_id}"` : ""}>
+          return `<tr class="border-t border-slate-100 align-top cursor-pointer hover:bg-slate-50" data-tsv-edit="${r.id}" title="Abrir este lançamento">
             <td class="py-2 pr-3 whitespace-nowrap text-brand-slate">${esc(formatDateBR(r.work_date))}</td>
             <td class="py-2 pr-3 text-brand-navy">${esc(clip(client, 40))}</td>
             <td class="py-2 pr-3"><span class="font-medium text-brand-navy">${esc(clip(proc, 70))}</span></td>
@@ -3071,6 +3134,12 @@
         if (okb) return void tsFechAct(Number(okb.dataset.tsvOk), tsv.fech.confirm?.kind === "unfat" ? "unfat" : "fat");
         if (t.closest("[data-tsv-cancel]")) { tsv.fech.confirm = null; return void (root.innerHTML = timesheetPageHtml()); }
         if (t.closest("[data-tsv-add]")) return void openTsModal();
+        const ed = t.closest("[data-tsv-edit]");
+        if (ed) {
+          const row = tsv.rows.find((r) => r.id === Number(ed.dataset.tsvEdit));
+          if (row) openTsModal({ edit: row });
+          return;
+        }
         const op = t.closest("[data-tsv-open]");
         if (op) openFromHome(Number(op.dataset.tsvOpen), "ts", null, "timesheet");
       });
