@@ -19,7 +19,7 @@
      https://www.npmjs.com/package/@supabase/supabase-js antes de trocar o
      número abaixo. -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.116.0" integrity="sha384-JBR+x8blGwjDRO63aHCGiZMD4VNiTR4ZUGA+N6ZKLf3zNt1fK8IBpcgPaMrxqWBp" crossorigin="anonymous"></script>
-<link rel="stylesheet" href="style.css?v=p2" />
+<link rel="stylesheet" href="style.css?v=p3" />
 <link rel="stylesheet" href="tailwind.css?v=p1" />
 <meta name="robots" content="noindex, nofollow" />
 </head>
@@ -52,7 +52,10 @@
             <p id="welcome-msg" class="text-sm text-brand-mist"></p>
           </div>
         </button>
-        <button type="button" id="btn-logout" class="text-sm text-brand-mist hover:text-white transition">Sair</button>
+        <div class="flex items-center gap-4">
+          <div id="timer-slot" class="timer-slot"></div>
+          <button type="button" id="btn-logout" class="text-sm text-brand-mist hover:text-white transition">Sair</button>
+        </div>
       </div>
     </header>
 
@@ -731,7 +734,7 @@
   <script src="app.js?v=p5"></script>
   <script src="comercial.js?v=p1"></script>
   <script src="financeiro.js?v=p1"></script>
-  <script src="processos.js?v=p15"></script>
+  <script src="processos.js?v=p16"></script>
   <script src="relatorios.js?v=p1"></script>
 </body>
 </html>

@@ -353,3 +353,20 @@ body.rp-open > *:not(#rel-print) { display: none !important; }
 .ag-row.ag-full .md-ck { margin-top: 0.2rem; }
 .ag-full-title, .ag-full-sub, .ag-full-notes { white-space: normal; overflow-wrap: anywhere; }
 .ag-full-notes { white-space: pre-wrap; background: #F8FAFC; border-radius: 0.4rem; padding: 0.35rem 0.5rem; }
+
+/* Cronômetro do timesheet (topo) */
+.timer-slot { display: flex; align-items: center; }
+.tmr-btn { border: 1px solid rgba(255,255,255,.55); color: #fff; background: transparent; border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 600; line-height: 1.2; cursor: pointer; transition: background .15s; white-space: nowrap; }
+.tmr-btn:hover { background: rgba(255,255,255,.14); }
+.tmr-run { display: inline-flex; align-items: center; gap: 10px; color: #fff; }
+.tmr-time { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15px; letter-spacing: .02em; }
+.tmr-dot { width: 9px; height: 9px; border-radius: 50%; background: #34d399; animation: tmr-pulse 1.4s ease-in-out infinite; }
+.tmr-dot.is-paused { background: #fbbf24; animation: none; }
+.tmr-stop { background: #fff; color: #222E40; border: 0; border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 700; line-height: 1.2; cursor: pointer; }
+.tmr-stop:hover { background: #e5e9f0; }
+.tmr-link { background: transparent; border: 0; color: #cbd5e1; font-size: 12px; text-decoration: underline; cursor: pointer; padding: 0; }
+.tmr-link:hover { color: #fff; }
+.tmr-short { display: none; }
+@keyframes tmr-pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+@media (max-width: 640px) { .tmr-long { display: none; } .tmr-short { display: inline; } .tmr-run { gap: 7px; } }
+@media (prefers-reduced-motion: reduce) { .tmr-dot { animation: none; } }

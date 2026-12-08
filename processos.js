@@ -2622,7 +2622,7 @@
   // --------------------------------------------------------------------------
   // Adicionar timesheet (modelo do Astrea): várias linhas de horas, com processo/caso, cliente e responsável
   // --------------------------------------------------------------------------
-  const tsm = { open: false, lines: [], proc: null, client: "", respId: null, err: "", saving: false, pq: "", pOpen: false, editId: null, editRow: null, locked: false };
+  const tsm = { open: false, lines: [], proc: null, client: "", respId: null, err: "", saving: false, pq: "", pOpen: false, editId: null, editRow: null, locked: false, fromTimer: false };
   const tsmLine = (prev) => ({
     date: prev?.date || todayISO(),
     dur: "",
@@ -2671,9 +2671,11 @@
     }
     let p = opts.processId != null ? st.list.find((r) => r.id === opts.processId) : null;
     if (!p && opts.processId != null && st.detail?.process?.id === opts.processId) p = st.detail.process;
-    Object.assign(tsm, { open: true, editId: null, editRow: null, locked: false, lines: [tsmLine()], proc: p || null, client: p?.client_name || "", respId: currentUser?.id || null, err: "", saving: false, pq: "", pOpen: false });
+    const first = tsmLine();
+    if (opts.timer) { first.date = opts.timer.date || first.date; first.dur = opts.timer.dur || ""; }
+    Object.assign(tsm, { open: true, editId: null, editRow: null, locked: false, fromTimer: !!opts.timer, lines: [first], proc: p || null, client: p?.client_name || "", respId: currentUser?.id || null, err: opts.timer?.note || "", saving: false, pq: "", pOpen: false });
     renderTsModal();
-    tsmHost().querySelector('[data-f="dur"]')?.focus();
+    tsmHost().querySelector(opts.timer ? '[data-f="desc"]' : '[data-f="dur"]')?.focus();
   }
 
   function closeTsModal() {
@@ -2875,7 +2877,9 @@
       const { error } = await db.from("process_timesheets").insert(payload);
       if (error) throw error;
       const n = payload.length;
-      tsm.open = false; tsm.saving = false;
+      const wasTimer = tsm.fromTimer;
+      tsm.open = false; tsm.saving = false; tsm.fromTimer = false;
+      if (wasTimer) tmrClear();
       renderTsModal();
       try { flash(n === 1 ? "Horas lançadas." : `${n} lançamentos de horas salvos.`); } catch (_) {}
       if (st.view === "detail" && st.openId && $("proc-body")?.offsetParent) await refreshDetail().catch(() => {});
@@ -4250,6 +4254,123 @@
     try { await ensurePeople(); await kbEnsureCols(); } catch (e) { root.innerHTML = `<p class="text-sm text-rose-700">Não foi possível carregar o Kanban: ${esc(e.message || e)}</p>`; return; }
     await kbReload();
   }
+
+  // --------------------------------------------------------------------------
+  // Cronômetro no topo: começa a contar na hora; processo/caso/cliente é escolhido ao parar
+  // --------------------------------------------------------------------------
+  const tmr = { uid: null, row: null, loaded: false, busy: false, shown: "" };
+  const tmrSlot = () => $("timer-slot");
+  const tmrElapsed = () => {
+    if (!tmr.row) return 0;
+    const end = tmr.row.stopped_at ? new Date(tmr.row.stopped_at).getTime() : Date.now();
+    return Math.max(0, end - new Date(tmr.row.started_at).getTime());
+  };
+  const tmrFmt = (ms) => {
+    const s = Math.floor(ms / 1000);
+    return `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  };
+
+  function tmrRender() {
+    const slot = tmrSlot();
+    if (!slot) return;
+    if (!currentUser?.id || !tmr.loaded) { slot.innerHTML = ""; tmr.shown = ""; return; }
+    const state = !tmr.row ? "idle" : tmr.row.stopped_at ? "paused" : "run";
+    if (state === tmr.shown) { const t = slot.querySelector("[data-tmr-time]"); if (t) t.textContent = tmrFmt(tmrElapsed()); return; }
+    tmr.shown = state;
+    if (state === "idle") {
+      slot.innerHTML = `<button type="button" data-tmr="start" class="tmr-btn" title="Começa a contar o tempo agora; você escolhe o processo ou cliente ao parar"><span class="tmr-long">Iniciar cronômetro</span><span class="tmr-short">Cronômetro</span></button>`;
+    } else if (state === "run") {
+      slot.innerHTML = `<span class="tmr-run"><span class="tmr-dot" aria-hidden="true"></span><span class="tmr-time" data-tmr-time>${tmrFmt(tmrElapsed())}</span><button type="button" data-tmr="stop" class="tmr-stop">Parar</button></span>`;
+    } else {
+      slot.innerHTML = `<span class="tmr-run"><span class="tmr-dot is-paused" aria-hidden="true"></span><span class="tmr-time" data-tmr-time>${tmrFmt(tmrElapsed())}</span><button type="button" data-tmr="log" class="tmr-stop">Lançar</button><button type="button" data-tmr="discard" class="tmr-link">Descartar</button></span>`;
+    }
+  }
+
+  async function tmrLoad() {
+    const uid = currentUser?.id || null;
+    tmr.uid = uid;
+    if (!uid) { tmr.row = null; tmr.loaded = false; tmrRender(); return; }
+    try {
+      const { data, error } = await db.from("timesheet_timers").select("started_at,stopped_at").eq("user_id", uid).maybeSingle();
+      if (error) throw error;
+      if (tmr.uid !== uid) return;
+      tmr.row = data || null;
+      tmr.loaded = true;
+    } catch (_) {
+      tmr.row = null; tmr.loaded = false; // sem a tabela ou sem rede: o botão fica escondido
+    }
+    tmr.shown = "";
+    tmrRender();
+  }
+
+  async function tmrStart() {
+    if (tmr.busy || !currentUser?.id) return;
+    tmr.busy = true;
+    try {
+      const { data, error } = await db.from("timesheet_timers").insert({ user_id: currentUser.id, started_at: new Date().toISOString() }).select("started_at,stopped_at").single();
+      if (error) { if (error.code === "23505") { await tmrLoad(); return; } throw error; }
+      tmr.row = data; tmr.shown = ""; tmrRender();
+    } catch (e) {
+      try { flash("Não foi possível iniciar o cronômetro: " + (e.message || e)); } catch (_) { alert("Não foi possível iniciar o cronômetro."); }
+    } finally { tmr.busy = false; }
+  }
+
+  function tmrOpenModal() {
+    if (!tmr.row) return;
+    const ms = tmrElapsed();
+    let mins = Math.max(1, Math.round(ms / 60000));
+    let note = "";
+    if (mins > 1440) { mins = 1440; note = "O cronômetro passou de 24 horas; a duração foi limitada a 24:00. Ajuste se precisar."; }
+    openTsModal({ timer: { date: toISODate(new Date(tmr.row.started_at)), dur: `${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, "0")}`, note } });
+  }
+
+  async function tmrStop() {
+    if (tmr.busy || !tmr.row) return;
+    if (tmr.row.stopped_at) return tmrOpenModal();
+    tmr.busy = true;
+    try {
+      const stoppedAt = new Date().toISOString();
+      const { data, error } = await db.from("timesheet_timers").update({ stopped_at: stoppedAt }).eq("user_id", currentUser.id).is("stopped_at", null).select("started_at,stopped_at");
+      if (error) throw error;
+      if (data && data[0]) tmr.row = data[0]; else await tmrLoad();
+      tmr.shown = ""; tmrRender();
+    } catch (e) {
+      tmr.busy = false;
+      try { flash("Não foi possível parar o cronômetro: " + (e.message || e)); } catch (_) { alert("Não foi possível parar o cronômetro."); }
+      return;
+    }
+    tmr.busy = false;
+    tmrOpenModal();
+  }
+
+  async function tmrDelete() {
+    try { await db.from("timesheet_timers").delete().eq("user_id", currentUser.id); } catch (_) {}
+    tmr.row = null; tmr.shown = ""; tmrRender();
+  }
+  function tmrClear() { tmrDelete(); }
+
+  async function tmrDiscard() {
+    if (!confirm("Descartar este cronômetro? O tempo contado será perdido.")) return;
+    await tmrDelete();
+  }
+
+  function tmrWire() {
+    document.addEventListener("click", (e) => {
+      const b = e.target.closest?.("[data-tmr]");
+      if (!b) return;
+      const a = b.dataset.tmr;
+      if (a === "start") tmrStart();
+      else if (a === "stop") tmrStop();
+      else if (a === "log") tmrOpenModal();
+      else if (a === "discard") tmrDiscard();
+    });
+    setInterval(() => {
+      if ((currentUser?.id || null) !== tmr.uid) { tmrLoad(); return; }
+      if (tmr.row) tmrRender();
+    }, 1000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && currentUser?.id) tmrLoad(); });
+  }
+  tmrWire();
 
   window.renderKanban = renderKanban;
 
