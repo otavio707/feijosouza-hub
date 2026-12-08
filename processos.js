@@ -1562,7 +1562,7 @@
         <h3 class="font-heading text-base font-semibold text-brand-navy mb-3">${esc(title)}</h3>
         ${opt("one", labels.one, null, true)}${opt("future", labels.future, counts.future, false)}${opt("all", labels.all, counts.all, false)}
         ${note ? `<p class="text-xs text-brand-slate mt-2">${esc(note)}</p>` : ""}
-        <div class="mt-4 flex items-center gap-3"><button type="button" id="ss-ok" class="${danger ? "px-4 py-2 rounded-full text-sm font-medium text-white bg-rose-700 hover:bg-rose-800" : "btn-primary"}">${esc(action)}</button><button type="button" id="ss-no" class="text-sm text-brand-slate underline">Cancelar</button></div>
+        <div class="mt-4 flex items-center gap-3"><button type="button" id="ss-ok" class="${danger ? "px-4 py-2 rounded-full text-sm font-medium" : "btn-primary"}" ${danger ? 'style="background:#BE123C;color:#fff"' : ""}>${esc(action)}</button><button type="button" id="ss-no" class="text-sm text-brand-slate underline">Cancelar</button></div>
       </div>`;
       const done = (v) => { ov.remove(); resolve(v); };
       ov.addEventListener("click", (e) => { if (e.target === ov) done(null); });
