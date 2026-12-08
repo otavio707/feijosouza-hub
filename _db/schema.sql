@@ -2806,3 +2806,27 @@ begin
   return new;
 end;
 $g$;
+
+-- ============================================================================
+-- 56) Pedidos ao financeiro: Nota Fiscal e Conta para pagamento (em Pedidos internos)
+-- Dois tipos novos em internal_requests. Quem pede vê só os próprios; administradores
+-- (hoje Otávio e Ricardo) veem e tratam todos, como nos demais pedidos.
+--   nota_fiscal: cliente (client_name), valor, dados para emissão (description)
+--   pagamento:   favorecido (client_name), valor, vencimento (due_date), código/PIX (pay_code), boleto em anexo
+-- ============================================================================
+alter table public.internal_requests drop constraint if exists internal_requests_kind_check;
+alter table public.internal_requests
+  add constraint internal_requests_kind_check check (kind in ('ti', 'compras', 'reembolso', 'nota_fiscal', 'pagamento'));
+alter table public.internal_requests add column if not exists due_date date;
+alter table public.internal_requests add column if not exists client_name text;
+alter table public.internal_requests add column if not exists pay_code text;
+alter table public.internal_requests drop constraint if exists internal_requests_client_name_check;
+alter table public.internal_requests add constraint internal_requests_client_name_check check (client_name is null or char_length(client_name) <= 200);
+alter table public.internal_requests drop constraint if exists internal_requests_pay_code_check;
+alter table public.internal_requests add constraint internal_requests_pay_code_check check (pay_code is null or char_length(pay_code) <= 300);
+alter table public.internal_requests drop constraint if exists internal_requests_finance_check;
+alter table public.internal_requests add constraint internal_requests_finance_check check (
+  kind not in ('nota_fiscal', 'pagamento') or (amount is not null and client_name is not null)
+);
+alter table public.internal_requests drop constraint if exists internal_requests_pagamento_check;
+alter table public.internal_requests add constraint internal_requests_pagamento_check check (kind <> 'pagamento' or due_date is not null);
