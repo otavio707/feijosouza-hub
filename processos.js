@@ -807,14 +807,14 @@
     const pid = ctx && "processId" in ctx ? ctx.processId : st.openId;
     const extra = { after: ctx?.after || null, procTitle: ctx?.procTitle || "", backTo: ctx?.backTo || null };
     if (id == null) {
-      st.amodal = { id: null, ctx: where, process_id: pid, ...extra, draft: { kind: kind || "tarefa", title: "", due_date: ctx?.date || todayISO(), due_time: "", end_time: "", end_date: "", priority: "", alert_days: 0, location: "", status: "a_fazer", responsible_id: currentUser?.id || null, reviewer_id: null, participants: [], notes: "", kanban_column_id: ctx?.kbColumn || kbDefaultCol() }, error: null };
+      st.amodal = { id: null, ctx: where, process_id: pid, ...extra, draft: { kind: kind || "tarefa", title: "", due_date: ctx?.date || todayISO(), due_time: "", end_time: "", end_date: "", priority: "", alert_days: 0, location: "", status: "a_fazer", responsible_id: currentUser?.id || null, reviewer_id: null, series_id: null, participants: [], notes: "", kanban_column_id: ctx?.kbColumn || kbDefaultCol() }, error: null };
     } else {
       let a = ctx?.act || st.detail?.activities.find((x) => x.id === id);
       if (!a) return;
-      if (a.reviewer_id === undefined) {
-        // linha veio de uma lista que não traz o revisor: busca antes de abrir, para o campo aparecer e não apagar o valor ao salvar
-        return db.from("process_activities").select("reviewer_id").eq("id", id).single()
-          .then(({ data }) => openActFormNow(id, kind, { ...(ctx || {}), act: { ...a, reviewer_id: data?.reviewer_id || null } }))
+      if (a.reviewer_id === undefined || a.series_id === undefined) {
+        // linha veio de uma lista que não traz o revisor nem a série: busca antes de abrir, para o campo aparecer e não apagar o valor ao salvar
+        return db.from("process_activities").select("reviewer_id,series_id").eq("id", id).single()
+          .then(({ data }) => openActFormNow(id, kind, { ...(ctx || {}), act: { ...a, reviewer_id: data?.reviewer_id || null, series_id: data?.series_id || null } }))
           .catch(() => {});
       }
       st.amodal = { id, ctx: where, process_id: a.process_id, prev: a, ...extra, draft: { ...a, due_time: a.due_time ? String(a.due_time).slice(0, 5) : "", end_time: a.end_time ? String(a.end_time).slice(0, 5) : "", end_date: a.end_date || "", priority: a.priority || "", participants: a.participants || [] }, created_by: a.created_by, error: null };
@@ -831,6 +831,15 @@
     const respOpts = `<option value=""></option><option value="@contencioso" ${isShared ? "selected" : ""}>Contencioso (caixa compartilhada)</option>` + st.people.map((p) => `<option value="${esc(p.id)}" ${d.responsible_id === p.id ? "selected" : ""}>${esc(p.full_name || "—")}</option>`).join("");
     const parts = st.people.map((p) => `<label class="flex items-center gap-2 text-sm text-brand-navy"><input type="checkbox" data-af-part="${esc(p.id)}" ${d.participants.includes(p.id) ? "checked" : ""} />${esc(p.full_name || "—")}</label>`).join("");
     const extra = d.kind === "prazo" ? "hidden" : "";
+    const recurHtml = m.id == null
+      ? `<div data-af-recur class="sm:col-span-2 ${d.kind === "tarefa" ? "" : "hidden"}">
+          <div class="grid sm:grid-cols-2 gap-3">
+            ${fld("Repetir", `<select id="af-recur" class="${INPUT} mt-1"><option value="">Não repetir</option>${Object.entries(RECUR_RULES).map(([key, l]) => `<option value="${key}">${l}</option>`).join("")}</select>`)}
+            <div data-af-recur-end class="hidden">${fld("Repetir até", `<input id="af-recur-end" type="date" class="${INPUT} mt-1" />`)}</div>
+          </div>
+          <p id="af-recur-info" class="text-xs text-brand-slate mt-1"></p>
+        </div>`
+      : d.series_id ? `<p class="sm:col-span-2 text-xs text-brand-slate">Esta tarefa faz parte de uma série que se repete. Ao salvar ou apagar, você escolhe se vale só para esta, para esta e as futuras, ou para todas.</p>` : "";
     return `
       <div class="fixed inset-0 z-50 bg-black/40 flex items-start justify-center overflow-y-auto p-4" data-proc="amodal-backdrop">
         <div class="card w-full max-w-xl mt-6" role="dialog" aria-modal="true">
@@ -844,6 +853,7 @@
             <div data-af-extra class="${extra}">${fld("Hora (opcional)", `<input id="af-time" type="time" value="${esc(d.due_time || "")}" class="${INPUT} mt-1" />`)}</div>
             <div data-af-extra class="${extra}">${fld("Hora final (opcional)", `<input id="af-etime" type="time" value="${esc(d.end_time || "")}" class="${INPUT} mt-1" />`)}</div>
             <div data-af-extra class="${extra}">${fld("Termina em (vários dias)", `<input id="af-end" type="date" value="${esc(d.end_date || "")}" class="${INPUT} mt-1" />`)}</div>
+            ${recurHtml}
             ${fld("Prioridade", `<select id="af-prio" class="${INPUT} mt-1"><option value=""></option>${Object.entries(PRIORITIES).map(([key, l]) => `<option value="${key}" ${d.priority === key ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
             ${fld("Alerta (dias antes)", `<input id="af-alert" type="number" min="0" max="365" value="${esc(d.alert_days || 0)}" class="${INPUT} mt-1" />`)}
             ${fld("Responsável", `<select id="af-resp" class="${INPUT} mt-1">${respOpts}</select>`)}
@@ -883,7 +893,9 @@
         const h = $("af-heading");
         if (h) h.textContent = k.label.toLowerCase();
         host.querySelectorAll("[data-af-extra]").forEach((x) => x.classList.toggle("hidden", e.target.value === "prazo"));
+        host.querySelectorAll("[data-af-recur]").forEach((x) => x.classList.toggle("hidden", e.target.value !== "tarefa"));
       }
+      if (e.target.id === "af-recur" || e.target.id === "af-recur-end" || e.target.id === "af-date" || e.target.id === "af-kind") updateRecurInfo(host);
     });
     host.addEventListener("click", (e) => {
       const t = e.target;
@@ -1151,6 +1163,59 @@
     if (st.amodal && st.amodal.view !== "detail") $("af-title")?.focus();
   }
 
+  // ---- Recorrência de tarefa (como no Astrea): cria uma tarefa em cada data, até o dia final ----
+  const RECUR_RULES = {
+    daily: "Repetir todos os dias",
+    weekdays: "Repetir de segunda a sexta",
+    weekly: "Repetir toda semana",
+    monthly: "Repetir todo mês",
+    yearly: "Repetir todo ano",
+    biweekly: "Repetir a cada 2 semanas",
+    quarterly: "Repetir a cada 3 meses",
+    semiannual: "Repetir a cada 6 meses",
+  };
+  const RECUR_MAX = 400;
+
+  // Datas (AAAA-MM-DD) da série, começando na data da tarefa. Mês sem o dia (ex.: 31) usa o último dia do mês.
+  function recurDates(start, rule, end) {
+    const out = [];
+    const [y, m, d] = start.split("-").map(Number);
+    if (["daily", "weekdays", "weekly", "biweekly"].includes(rule)) {
+      const step = rule === "weekly" ? 7 : rule === "biweekly" ? 14 : 1;
+      for (let i = 0; i < 4000; i++) {
+        const dt = new Date(y, m - 1, d + i * step);
+        const iso = toISODate(dt);
+        if (iso > end) break;
+        if (rule === "weekdays" && i > 0 && (dt.getDay() === 0 || dt.getDay() === 6)) continue;
+        out.push(iso);
+        if (out.length > RECUR_MAX) break;
+      }
+      return out;
+    }
+    const months = rule === "monthly" ? 1 : rule === "quarterly" ? 3 : rule === "semiannual" ? 6 : 12;
+    for (let i = 0; i < 4000; i++) {
+      const first = new Date(y, m - 1 + i * months, 1);
+      const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+      const iso = toISODate(new Date(first.getFullYear(), first.getMonth(), Math.min(d, last)));
+      if (iso > end) break;
+      out.push(iso);
+      if (out.length > RECUR_MAX) break;
+    }
+    return out;
+  }
+
+  function updateRecurInfo(host) {
+    const rule = $("af-recur")?.value || "";
+    host.querySelectorAll("[data-af-recur-end]").forEach((x) => x.classList.toggle("hidden", !rule));
+    const info = $("af-recur-info");
+    if (!info) return;
+    const start = $("af-date")?.value;
+    const end = $("af-recur-end")?.value;
+    if (!rule || !start || !end || end < start) { info.textContent = ""; return; }
+    const dates = recurDates(start, rule, end);
+    info.textContent = dates.length > RECUR_MAX ? `Muitas repetições (máximo de ${RECUR_MAX}). Escolha uma data final mais próxima.` : dates.length < 2 ? "Com essa data final só haveria uma tarefa. Escolha uma data final mais adiante." : `Serão criadas ${dates.length} tarefas, de ${formatDateBR(dates[0])} até ${formatDateBR(dates[dates.length - 1])}.`;
+  }
+
   function readActForm() {
     const v = (id) => ($(id)?.value ?? "").trim();
     const nul = (s) => (s === "" ? null : s);
@@ -1165,7 +1230,13 @@
     const alert = Math.max(0, Math.min(365, parseInt(v("af-alert"), 10) || 0));
     const endDate = kind === "prazo" ? "" : v("af-end");
     if (endDate && endDate < v("af-date")) return { error: "A data final não pode ser antes da data inicial." };
+    const recurRule = kind === "tarefa" && $("af-recur") ? v("af-recur") : "";
+    if (recurRule) {
+      if (!v("af-recur-end")) return { error: "Informe até quando a tarefa se repete." };
+      if (v("af-recur-end") < v("af-date")) return { error: "A data final da repetição não pode ser antes da data da tarefa." };
+    }
     return {
+      recur: recurRule ? { rule: recurRule, end: v("af-recur-end") } : null,
       row: {
         kind, title, due_date: v("af-date"),
         priority: nul(v("af-prio")),
@@ -1466,6 +1537,43 @@
     if (error) throw error;
   }
 
+  // Campos que a edição de uma série pode levar para as outras tarefas (data, situação e coluna do Kanban ficam só na tarefa aberta).
+  const SERIES_SHARED = ["title", "priority", "alert_days", "location", "responsible_id", "responsible_label", "participants", "notes", "due_time", "end_time"];
+
+  function seriesSharedChanged(row, prev) {
+    if (!prev) return false;
+    const norm1 = (k, v) => (k === "due_time" || k === "end_time" ? (v ? String(v).slice(0, 5) : null) : v === undefined || v === "" ? null : v);
+    return SERIES_SHARED.some((k) => JSON.stringify(norm1(k, row[k])) !== JSON.stringify(norm1(k, prev[k])));
+  }
+
+  async function seriesRows(sid) {
+    const { data, error } = await db.from("process_activities").select("id,due_date,status").eq("series_id", sid).order("due_date").order("id").limit(1000);
+    if (error) throw error;
+    return data || [];
+  }
+
+  // Pergunta o alcance (só esta / esta e as futuras / todas), como o Astrea. Devolve "one", "future", "all" ou null (cancelou).
+  function askSeriesScope({ title, action, counts, labels, note, danger }) {
+    return new Promise((resolve) => {
+      const ov = document.createElement("div");
+      ov.className = "fixed inset-0 bg-black/40 flex items-start justify-center p-4"; ov.style.zIndex = "70";
+      const opt = (v, text, n, checked) => `<label class="flex items-start gap-3 py-1.5 text-sm text-brand-navy cursor-pointer"><input type="radio" name="ss-scope" value="${v}" ${checked ? "checked" : ""} class="mt-1" /><span>${esc(text)}${n != null ? ` <span class="text-brand-slate">(${n})</span>` : ""}</span></label>`;
+      ov.innerHTML = `<div class="card w-full max-w-md mt-24" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+        <h3 class="font-heading text-base font-semibold text-brand-navy mb-3">${esc(title)}</h3>
+        ${opt("one", labels.one, null, true)}${opt("future", labels.future, counts.future, false)}${opt("all", labels.all, counts.all, false)}
+        ${note ? `<p class="text-xs text-brand-slate mt-2">${esc(note)}</p>` : ""}
+        <div class="mt-4 flex items-center gap-3"><button type="button" id="ss-ok" class="${danger ? "px-4 py-2 rounded-full text-sm font-medium text-white bg-rose-700 hover:bg-rose-800" : "btn-primary"}">${esc(action)}</button><button type="button" id="ss-no" class="text-sm text-brand-slate underline">Cancelar</button></div>
+      </div>`;
+      const done = (v) => { ov.remove(); resolve(v); };
+      ov.addEventListener("click", (e) => { if (e.target === ov) done(null); });
+      ov.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } });
+      ov.querySelector("#ss-no").addEventListener("click", () => done(null));
+      ov.querySelector("#ss-ok").addEventListener("click", () => done(ov.querySelector('input[name="ss-scope"]:checked')?.value || "one"));
+      document.body.appendChild(ov);
+      ov.querySelector("#ss-ok").focus();
+    });
+  }
+
   async function saveActivity() {
     const m = st.amodal;
     const r = readActForm();
@@ -1484,22 +1592,69 @@
         row.completed_by = null;
       }
       let savedId = m.id;
-      if (m.id == null) {
+      let seriesMsg = "";
+      if (m.id == null && r.recur) {
+        const dates = recurDates(row.due_date, r.recur.rule, r.recur.end);
+        if (dates.length > RECUR_MAX) throw new Error(`são repetições demais (máximo de ${RECUR_MAX}). Escolha uma data final mais próxima.`);
+        if (dates.length < 2) throw new Error("com essa data final só haveria uma tarefa. Escolha uma data final mais adiante.");
+        const sid = crypto.randomUUID();
+        const span = row.end_date ? Math.round((new Date(row.end_date + "T00:00:00") - new Date(row.due_date + "T00:00:00")) / 86400000) : 0;
+        const rows = dates.map((dt, i) => ({
+          ...row, process_id: m.process_id, series_id: sid, due_date: dt, end_date: row.end_date ? isoAdd(dt, span) : null,
+          ...(i > 0 ? { status: "a_fazer", completed_at: null, completed_by: null } : {}),
+        }));
+        const ids = [];
+        for (let k = 0; k < rows.length; k += 100) {
+          const { data: ins, error } = await db.from("process_activities").insert(rows.slice(k, k + 100)).select("id");
+          if (error) throw error;
+          ids.push(...(ins || []).map((x) => x.id));
+        }
+        savedId = ids[0];
+        seriesMsg = `${dates.length} tarefas criadas (${formatDateBR(dates[0])} a ${formatDateBR(dates[dates.length - 1])}).`;
+      } else if (m.id == null) {
         const { data: ins, error } = await db.from("process_activities").insert({ ...row, process_id: m.process_id }).select("id").single();
         if (error) throw error;
         savedId = ins?.id;
       } else {
+        const sid = prev?.series_id || m.draft?.series_id || null;
+        let scope = "one";
+        if (sid && seriesSharedChanged(row, prev)) {
+          const rowsS = await seriesRows(sid);
+          const open = (x) => x.status === "a_fazer" || x.status === "em_andamento";
+          const nFuture = rowsS.filter((x) => x.id !== m.id && open(x) && x.due_date >= prev.due_date).length;
+          const nAll = rowsS.filter((x) => x.id !== m.id && open(x)).length;
+          if (nAll > 0) {
+            scope = await askSeriesScope({
+              title: "Editar tarefa recorrente",
+              action: "Salvar",
+              counts: { future: nFuture, all: nAll },
+              labels: { one: "Alterar apenas esta tarefa", future: "Alterar esta tarefa e as futuras", all: "Alterar todas as tarefas" },
+              note: "Só tarefas ainda abertas são alteradas. A data e a situação mudam apenas nesta tarefa.",
+            });
+            if (!scope) { if (btn) btn.disabled = false; return; }
+          }
+        }
         const { error } = await db.from("process_activities").update(row).eq("id", m.id);
         if (error) throw error;
+        if (sid && scope !== "one") {
+          const patch = {};
+          for (const k of SERIES_SHARED) patch[k] = row[k] === undefined ? null : row[k];
+          let q = db.from("process_activities").update(patch).eq("series_id", sid).neq("id", m.id).in("status", ["a_fazer", "em_andamento"]);
+          if (scope === "future") q = q.gte("due_date", prev.due_date);
+          const { error: e2 } = await q;
+          if (e2) throw e2;
+          seriesMsg = scope === "all" ? "Alteração aplicada a todas as tarefas abertas da série." : "Alteração aplicada a esta tarefa e às futuras.";
+        }
       }
       notifyDelegation(savedId, row, prev);
       handoffAfterSave(savedId, row, prev);
       if (row.status === "concluida" && !wasDone) await logCompletion(row, m.process_id);
       st.amodal = null;
       renderActModal();
+      if (seriesMsg) { try { flash(seriesMsg); } catch (_) {} }
       if (m.after) { await m.after(); return; }
       await refreshDetail();
-      flash("Atividade salva.");
+      if (!seriesMsg) flash("Atividade salva.");
     } catch (e) {
       if (btn) btn.disabled = false;
       setActError("Não foi possível salvar: " + (e.message || e));
@@ -1656,6 +1811,38 @@
 
   async function deleteActivity() {
     const m = st.amodal;
+    const sid = m.id != null ? (m.prev?.series_id || m.draft?.series_id || null) : null;
+    if (sid) {
+      try {
+        const rowsS = await seriesRows(sid);
+        const me = rowsS.find((x) => x.id === m.id);
+        const base = me?.due_date || m.prev?.due_date;
+        if (rowsS.length > 1) {
+          const scope = await askSeriesScope({
+            title: "Excluir tarefa recorrente",
+            action: "Excluir",
+            danger: true,
+            counts: { future: rowsS.filter((x) => x.due_date >= base).length, all: rowsS.length },
+            labels: { one: "Excluir apenas esta tarefa", future: "Excluir esta tarefa e as futuras", all: "Excluir todas as tarefas" },
+            note: "A exclusão não pode ser desfeita.",
+          });
+          if (!scope) return;
+          const ids = scope === "one" ? [m.id] : rowsS.filter((x) => scope === "all" || x.due_date >= base).map((x) => x.id);
+          for (let k = 0; k < ids.length; k += 100) {
+            const { error } = await db.from("process_activities").delete().in("id", ids.slice(k, k + 100));
+            if (error) throw error;
+          }
+          st.amodal = null;
+          renderActModal();
+          if (m.after) { await m.after(); return; }
+          await refreshDetail();
+          flash(ids.length > 1 ? `${ids.length} tarefas apagadas.` : "Atividade apagada.");
+          return;
+        }
+      } catch (e) {
+        return setActError("Não foi possível apagar: " + (e.message || e));
+      }
+    }
     if (!m.confirmDelete) {
       m.confirmDelete = true;
       const b = document.querySelector('[data-proc="act-delete"]');
@@ -3171,7 +3358,7 @@
   // Agenda: visões em lista, por dia, por semana e por mês, com os filtros do Astrea
   // --------------------------------------------------------------------------
 
-  const AG_COLS = "id,process_id,kind,title,due_date,due_time,end_date,end_time,status,priority,alert_days,location,notes,responsible_id,participants,created_by,tags,responsible_label,context_label,completed_at,completed_by,kanban_column_id,reviewer_id,executor_id";
+  const AG_COLS = "id,process_id,kind,title,due_date,due_time,end_date,end_time,status,priority,alert_days,location,notes,responsible_id,participants,created_by,tags,responsible_label,context_label,completed_at,completed_by,kanban_column_id,reviewer_id,executor_id,series_id";
   const AG_STATUS = { open: "Em aberto", done: "Concluídas", cancel: "Canceladas", all: "Todas" };
   const AG_ATTRIB = { resp: "Responsáveis", env: "Envolvidos", criou: "Quem criou" };
   const AG_PERIOD = { next30: "Atrasadas e próximos 30 dias", today: "Hoje", week: "Esta semana", month: "Este mês", all: "Todas as datas", custom: "Escolher datas…" };
@@ -3768,7 +3955,15 @@
       openIds.length ? fetchAll(() => db.from("process_activities").select(KB_COLS).in("kanban_column_id", openIds).neq("status", "cancelada").order("due_date").order("id")) : [],
       doneIds.length ? fetchAll(() => db.from("process_activities").select(KB_COLS).in("kanban_column_id", doneIds).gte("completed_at", since).order("due_date").order("id")) : [],
     ]);
-    const acts = [...open, ...done];
+    // Tarefa recorrente: no quadro aparece só a próxima aberta de cada série (as outras entram quando ela for concluída).
+    const seenSeries = new Set();
+    const openShown = open.filter((a) => {
+      if (!a.series_id || a.status === "concluida") return true;
+      if (seenSeries.has(a.series_id)) return false;
+      seenSeries.add(a.series_id);
+      return true;
+    });
+    const acts = [...openShown, ...done];
     const missing = [...new Set(acts.map((a) => a.process_id).filter((id) => id != null && !ag.procs.has(id)))];
     if (missing.length) (await procTitles(missing)).forEach((p, id) => ag.procs.set(id, p));
     kb.acts = acts;
