@@ -1242,10 +1242,11 @@ drop policy if exists "crm_bucket_admin_delete" on storage.objects;
 create policy "crm_bucket_admin_delete" on storage.objects for delete to authenticated
   using (bucket_id = 'crm' and exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_admin));
 
--- Metas iniciais (as da planilha: faturamento e novos clientes por mês; novos
--- leads e novas reuniões por semana).
+-- Metas do CRM: faturamento e novos clientes por mês; novos leads e novas
+-- reuniões por semana. Os valores reais ficam só no banco (tela de metas do
+-- CRM) e NÃO devem ser escritos neste arquivo, que é público.
 insert into public.crm_settings (key, value)
-values ('goals', '{"revenue_month": 170000, "clients_month": 4, "leads_week": 15, "meetings_week": 4}'::jsonb)
+values ('goals', '{"revenue_month": 0, "clients_month": 0, "leads_week": 0, "meetings_week": 0}'::jsonb)
 on conflict (key) do nothing;
 
 -- ----------------------------------------------------------------------------
@@ -1367,11 +1368,9 @@ $$;
 revoke all on function public.work_anniversaries(date, date) from public, anon, authenticated;
 grant execute on function public.work_anniversaries(date, date) to service_role;
 
--- Victória Seletti: desligada em 03/11/2026.
-update public.profiles
-   set left_at = '2026-11-03'
- where id = 'a623df1f-19c3-46a5-9067-5681b615f0fa'
-   and email = 'victoria.selleti@feijosouza.com.br';
+-- Desligamentos são registrados direto no banco (SQL Editor), sem constar neste
+-- arquivo público. Modelo:
+--   update public.profiles set left_at = 'AAAA-MM-DD' where email = 'pessoa@feijosouza.com.br';
 
 -- ----------------------------------------------------------------------------
 -- 29. FEEDBACK PARA ESTAGIÁRIAS DADO POR ADVOGADOS — lista "quem pode dar feedback a quem"
@@ -1446,15 +1445,12 @@ create policy "feedback_givers_delete_own" on public.feedback_entries
     )
   );
 
--- Liberação inicial: Lian Marcilio, Fernanda Bernardelli e Isabela Leon podem dar
--- feedback para Luiza Romanelli e Juliana Fontanini.
-insert into public.feedback_givers (giver_id, intern_id)
-select g.id, i.id
-from public.profiles g
-cross join public.profiles i
-where g.email in ('lian.marcilio@feijosouza.com.br', 'fernanda.bernardelli@feijosouza.com.br', 'isabela.leon@feijosouza.com.br')
-  and i.email in ('luiza.romanelli@feijosouza.com.br', 'juliana.fontanini@feijosouza.com.br')
-on conflict do nothing;
+-- Liberações de quem pode dar feedback a quem são feitas direto no banco, sem
+-- nomes neste arquivo público. Modelo:
+--   insert into public.feedback_givers (giver_id, intern_id)
+--   select g.id, i.id from public.profiles g cross join public.profiles i
+--   where g.email = 'advogado@feijosouza.com.br' and i.email = 'estagiaria@feijosouza.com.br'
+--   on conflict do nothing;
 
 
 -- ----------------------------------------------------------------------------
