@@ -2718,7 +2718,7 @@
         <label class="text-xs text-brand-slate">Data*<input type="date" data-tsl="${i}" data-f="date" value="${esc(l.date)}" class="${INPUT} mt-1" /></label>
         <label class="text-xs text-brand-slate">Duração*<input type="text" data-tsl="${i}" data-f="dur" value="${esc(l.dur)}" placeholder="1:30" maxlength="8" class="${INPUT} mt-1" /></label>
         <label class="text-xs text-brand-slate">Tipo*<select data-tsl="${i}" data-f="typeId" class="${INPUT} mt-1"><option value="">Selecionar o tipo</option>${types.map((t) => `<option value="${esc(t.id)}" ${t.id === l.typeId ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></label>
-        <label class="text-xs text-brand-slate">Serviço<input type="text" list="dl-tsm-kinds" data-tsl="${i}" data-f="kind" value="${esc(l.kind)}" maxlength="80" class="${INPUT} mt-1" /></label>
+        <label class="text-xs text-brand-slate">Serviço<select data-tsl="${i}" data-f="kind" class="${INPUT} mt-1"><option value="">Selecionar o serviço</option>${(l.kind && !TS_SUGGESTIONS.includes(l.kind) ? [...TS_SUGGESTIONS, l.kind] : TS_SUGGESTIONS).map((k) => `<option value="${esc(k)}" ${k === l.kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select></label>
         <label class="text-xs text-brand-slate">Descrição*<input type="text" data-tsl="${i}" data-f="desc" value="${esc(l.desc)}" maxlength="1000" placeholder="Descreva o serviço" class="${INPUT} mt-1" /></label>
         ${tsm.lines.length > 1 ? `<button type="button" data-tsm-del="${i}" class="text-xs underline text-brand-slate pb-2">Remover</button>` : "<span></span>"}
       </div>`;
