@@ -3668,7 +3668,7 @@
     const respPop = ag.pop === "resp" ? `<div class="ag-pop">
         <p class="text-xs text-brand-slate mb-1">Mostrar atividades por</p>
         <div class="flex flex-wrap gap-x-3 mb-2">${Object.entries(AG_ATTRIB).map(([k, l]) => `<label class="text-sm text-brand-navy flex items-center gap-1"><input type="radio" name="ag-attrib" data-ag-attrib="${k}" ${ag.attrib === k ? "checked" : ""} />${l}</label>`).join("")}</div>
-        <div class="flex gap-2 mb-2"><button type="button" data-ag-people="me" class="md-chip">Só eu</button><button type="button" data-ag-people="all" class="md-chip">Todo o escritório</button></div>
+        <div class="flex gap-2 mb-2"><button type="button" data-ag-people="me" class="md-chip">Só eu</button><button type="button" data-ag-people="all" class="md-chip">Marcar todos</button><button type="button" data-ag-people="none" class="md-chip">Desmarcar todos</button></div>
         <div class="max-h-56 overflow-y-auto border-t border-slate-100 pt-2">${peopleHtml}</div></div>` : "";
     const typePop = ag.pop === "type" ? `<div class="ag-pop">
         <p class="text-xs text-brand-slate mb-1">Tipo</p>
@@ -3857,7 +3857,7 @@
       const pp = t.closest("[data-ag-pop]");
       if (pp) { ag.pop = ag.pop === pp.dataset.agPop ? null : pp.dataset.agPop; return agPaintToolbar(); }
       const pe = t.closest("[data-ag-people]");
-      if (pe) { ag.people = pe.dataset.agPeople === "all" ? null : new Set(currentUser?.id ? [currentUser.id] : []); agPaintToolbar(); return agPaintBody(); }
+      if (pe) { const w = pe.dataset.agPeople; ag.people = w === "all" ? null : w === "none" ? new Set() : new Set(currentUser?.id ? [currentUser.id] : []); agPaintToolbar(); return agPaintBody(); }
       if (t.closest("[data-ag-more]")) { ag.shown += 150; return agPaintBody(); }
     });
     root.addEventListener("change", (e) => {
