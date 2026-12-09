@@ -3567,7 +3567,9 @@
   function agChip(a) {
     const t = timeOf(a);
     const who = agWho(a);
-    return `<button type="button" data-ag-open="${a.id}" class="ag-chip ag-k-${a.kind} ${a.status === "concluida" || a.status === "cancelada" ? "is-done" : ""}" title="${esc(a.title)}">${t ? `<b>${esc(t)}</b> ` : ""}<span>${who ? esc(who) + " - " : ""}${esc(clip(a.title, 70))}</span></button>`;
+    const closed = a.status === "concluida" || a.status === "cancelada";
+    // <div> em vez de <button>: alguns navegadores não deixam arrastar botões.
+    return `<div role="button" tabindex="0" data-ag-open="${a.id}" ${closed ? "" : `draggable="true" data-ag-drag="${a.id}"`} class="ag-chip ag-k-${a.kind} ${closed ? "is-done" : ""}" title="${esc(a.title)}${closed ? "" : " (segure e arraste para outro dia)"}">${t ? `<b>${esc(t)}</b> ` : ""}<span>${who ? esc(who) + " - " : ""}${esc(clip(a.title, 70))}</span></div>`;
   }
 
   // Linha do painel do dia: mostra a atividade inteira (título, processo, responsável, observação e etiquetas).
@@ -3584,7 +3586,7 @@
     const who = [resp ? `Responsável: ${resp}` : "", others.length ? `Envolvidos: ${others.join(", ")}` : ""].filter(Boolean).join(" · ");
     const prio = a.priority ? `<span class="ag-prio ag-prio-${a.priority}">${esc(PRIORITIES[a.priority] || a.priority)}</span>` : "";
     const tags = (a.tags || []).map((x) => `<span class="ag-tag">${esc(x)}</span>`).join(" ");
-    return `<li class="ag-row ag-full ${done || canc ? "is-done" : ""}" data-ag-open="${a.id}">
+    return `<li class="ag-row ag-full ${done || canc ? "is-done" : ""}" data-ag-open="${a.id}" ${done || canc ? "" : `draggable="true" data-ag-drag="${a.id}" title="Segure e arraste para outro dia do calendário"`}>
       <button type="button" data-ag-done="${a.id}" class="md-ck ${done ? "is-checked" : ""}" ${canc ? "disabled" : ""} aria-label="${done ? "Reabrir" : "Marcar como concluída"}" title="${canc ? "Cancelada" : done ? "Concluída. Clique para reabrir" : "Marcar como concluída"}"></button>
       <div class="min-w-0">
         <p class="text-xs text-brand-slate">${actBadge(a.kind)} ${esc(when + span)} ${prio}${canc ? ` <span class="ag-tag">Cancelada</span>` : ""}${done ? ` <span class="ag-tag ag-tag-done">Concluída</span>` : ""}</p>
@@ -3826,7 +3828,83 @@
     else { const d = new Date(Number(ag.anchor.slice(0, 4)), Number(ag.anchor.slice(5, 7)) - 1 + dir, 1); ag.anchor = toISODate(d); }
   }
 
+  // Arrastar uma atividade para outro dia (semana e mês). Mantém horário e duração; só muda a data.
+  const daysBetween = (a, b) => Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000);
+
+  async function agMove(id, from, to) {
+    const a = agFind(id);
+    if (!a || !to || a.status === "concluida" || a.status === "cancelada") return;
+    const delta = daysBetween(from || a.due_date, to);
+    if (!delta) return;
+    const newDue = isoAdd(a.due_date, delta);
+    const newEnd = a.end_date ? isoAdd(a.end_date, delta) : null;
+    if (a.kind === "prazo" || a.kind === "audiencia") {
+      const nome = a.kind === "prazo" ? "o prazo" : "a audiência";
+      if (!confirm(`Mover ${nome} "${a.title}" de ${formatDateBR(a.due_date)} para ${formatDateBR(newDue)}?`)) return;
+    }
+    const old = { due_date: a.due_date, end_date: a.end_date };
+    const apply = (v) => [...ag.acts, ...ag.sumActs].filter((x) => x.id === id).forEach((x) => Object.assign(x, v));
+    apply({ due_date: newDue, end_date: newEnd });
+    ag.selDay = to;
+    agPaintBody();
+    try {
+      const { data, error } = await db.from("process_activities").update({ due_date: newDue, end_date: newEnd }).eq("id", id).in("status", ["a_fazer", "em_andamento"]).select("id");
+      if (error) throw error;
+      if (!data || !data.length) throw new Error("não foi possível alterar esta atividade (sem permissão ou ela já foi concluída)");
+      try { flash(`Atividade movida para ${formatDateBR(newDue).slice(0, 5)}.`); } catch (_) {}
+      agLoadSummary().then(agPaintSummary).catch(() => {});
+      if (ag.sumOpen) agLoadSumList().then(agPaintSummary).catch(() => {});
+    } catch (e) {
+      apply(old);
+      agPaintBody();
+      alert("Não foi possível mover a atividade: " + (e.message || e));
+    }
+  }
+
+  function agClearDrop(root) { root.querySelectorAll(".is-drop").forEach((n) => n.classList.remove("is-drop")); }
+
+  function wireAgendaDrag(root) {
+    const dayBox = (el) => el?.closest?.(".ag-cell, .ag-col");
+    root.addEventListener("dragstart", (e) => {
+      const el = e.target.closest?.("[data-ag-drag]");
+      if (!el) return;
+      const box = dayBox(el);
+      ag.drag = { id: Number(el.dataset.agDrag), from: box?.dataset.agDay || ag.selDay || null };
+      e.dataTransfer.effectAllowed = "move";
+      try { e.dataTransfer.setData("text/plain", String(ag.drag.id)); } catch (_) {}
+      el.classList.add("is-dragging");
+    });
+    root.addEventListener("dragover", (e) => {
+      if (!ag.drag) return;
+      const box = dayBox(e.target);
+      if (!box) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      if (!box.classList.contains("is-drop")) { agClearDrop(root); box.classList.add("is-drop"); }
+    });
+    root.addEventListener("drop", (e) => {
+      if (!ag.drag) return;
+      const box = dayBox(e.target);
+      const d = ag.drag;
+      ag.drag = null;
+      agClearDrop(root);
+      if (!box) return;
+      e.preventDefault();
+      agMove(d.id, d.from, box.dataset.agDay);
+    });
+    root.addEventListener("dragend", () => {
+      ag.drag = null;
+      agClearDrop(root);
+      root.querySelectorAll(".is-dragging").forEach((n) => n.classList.remove("is-dragging"));
+    });
+    // Como o chip agora é um <div>, Enter/Espaço também abrem a atividade.
+    root.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && e.target.matches?.(".ag-chip[data-ag-open]")) { e.preventDefault(); agOpen(Number(e.target.dataset.agOpen)); }
+    });
+  }
+
   function wireAgenda(root) {
+    wireAgendaDrag(root);
     root.addEventListener("click", (e) => {
       const t = e.target;
       const nm = $("ag-new-menu");

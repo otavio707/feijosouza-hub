@@ -370,3 +370,10 @@ body.rp-open > *:not(#rel-print) { display: none !important; }
 @keyframes tmr-pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
 @media (max-width: 640px) { .tmr-long { display: none; } .tmr-short { display: inline; } .tmr-run { gap: 7px; } }
 @media (prefers-reduced-motion: reduce) { .tmr-dot { animation: none; } }
+
+/* Arrastar atividades entre dias (Agenda) */
+.ag-chip[draggable="true"], .ag-full[draggable="true"] { cursor: grab; }
+.ag-chip[draggable="true"]:active, .ag-full[draggable="true"]:active { cursor: grabbing; }
+.ag-chip { cursor: pointer; }
+.is-dragging { opacity: 0.4; }
+.ag-cell.is-drop, .ag-col.is-drop { background: #F4F3FF; box-shadow: inset 0 0 0 2px #6941C6; }
