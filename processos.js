@@ -3789,6 +3789,23 @@
     openActDetails(a, { ctx: "agenda", after: agReload, backTo: "agenda", procTitle: p?.title || a.context_label || "", toggle: agToggle, getAct: () => agFind(id) || a });
   }
 
+  // Abre uma atividade direto pelo endereço (#atividade/ID), usado no botão dos e-mails de designação.
+  async function openActivityById(id) {
+    const n = Number(id);
+    if (!Number.isInteger(n) || n <= 0) return false;
+    const { data: a, error } = await db.from("process_activities").select("*").eq("id", n).maybeSingle();
+    if (error) { alert("Não foi possível abrir a atividade: " + (error.message || error)); return false; }
+    if (!a) { alert("Essa atividade não foi encontrada. Ela pode ter sido apagada."); return false; }
+    try { await ensurePeople(); } catch (e) { /* segue sem a lista de pessoas */ }
+    let procTitle = a.context_label || "";
+    if (a.process_id) {
+      const { data: p } = await db.from("processes").select("title").eq("id", a.process_id).maybeSingle();
+      if (p && p.title) procTitle = p.title;
+    }
+    openActDetails(a, { ctx: "agenda", after: () => renderMeuDia(), backTo: "home", procTitle, toggle: null, getAct: () => a });
+    return true;
+  }
+
   async function agNew(kind, date) {
     try { await ensurePeople(); } catch (e) { return alert("Não foi possível abrir o formulário: " + (e.message || e)); }
     await openPicker(kind, {
@@ -4454,5 +4471,6 @@
 
   window.renderAgenda = renderAgenda;
   window.renderMeuDia = renderMeuDia;
+  window.openActivityById = openActivityById;
   window.renderTimesheet = renderTimesheet;
 })();

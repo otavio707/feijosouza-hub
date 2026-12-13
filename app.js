@@ -68,6 +68,11 @@ async function boot() {
   if (data.session) {
     await enterApp(data.session.user);
   } else {
+    // Quem abre um link do Nemo (ex.: #atividade/123) sem estar logado: guardamos o destino
+    // para abrir depois do login pela Microsoft, que recarrega a página.
+    try {
+      if (bootHash && !/access_token|refresh_token|provider_token/.test(bootHash)) sessionStorage.setItem("nemoPendingHash", bootHash);
+    } catch (e) { /* sem armazenamento: só não lembra o destino */ }
     document.getElementById("login-screen").classList.remove("hidden");
     document.getElementById("app-screen").classList.add("hidden");
   }
@@ -119,14 +124,23 @@ async function enterApp(user) {
   if (!routed && window.renderMeuDia) window.renderMeuDia().catch((e) => console.error("Meu dia:", e));
 }
 
-// Abre direto a tela pedida no endereço (#agenda, #processos/123, #processos/pasta/ID).
+// Abre direto a tela pedida no endereço (#agenda, #processos/123, #processos/pasta/ID, #atividade/ID).
 // Sem endereço válido, segue para o "Meu dia" como sempre.
 async function applyBootRoute() {
-  const h = String(bootHash || "").replace(/^#/, "");
+  let h = String(bootHash || "").replace(/^#/, "");
   bootHash = "";
+  let pending = "";
+  try { pending = sessionStorage.getItem("nemoPendingHash") || ""; sessionStorage.removeItem("nemoPendingHash"); } catch (e) { /* ignora */ }
+  if ((!h || /access_token|refresh_token|provider_token/.test(h)) && pending) h = pending.replace(/^#/, "");
   if (!h || /access_token|refresh_token|provider_token/.test(h)) return false;
   const parts = h.split("/");
   const panel = parts[0];
+  // #atividade/123: abre a atividade direto (botão dos e-mails de designação).
+  if (panel === "atividade" && /^\d+$/.test(parts[1] || "") && window.openActivityById) {
+    if (window.renderMeuDia) await window.renderMeuDia().catch((e) => console.error("Meu dia:", e));
+    await window.openActivityById(Number(parts[1])).catch((e) => console.error("Atividade:", e));
+    return true;
+  }
   if (!panel || panel === "home" || !document.getElementById("panel-" + panel)) return false;
   if ((panel === "comercial" || panel === "financeiro") && !currentProfile?.is_admin) return false;
   if (panel === "processos" && parts[1] && window.restoreProcesses) {
