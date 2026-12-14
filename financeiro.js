@@ -386,35 +386,26 @@
     </div>`;
 
     const missing = c.goal != null ? r2(c.goal - c.received) : null;
-    const taxLabel = c.taxIsEstimate ? "Imposto no lucro (estimado)" : "Imposto no lucro (pago)";
     const fundBox = `<div class="mb-4">${
       fin.fund
         ? card("Fundo de reserva", money(fin.fund.amount), `Saldo de ${MONTHS[monthOf(fin.fund.month) - 1].toLowerCase()} de ${String(fin.fund.month).slice(0, 4)}`)
         : card("Fundo de reserva", "—", "Lance o saldo em “Distribuições e reservas”")
     }</div>`;
-    // Imposto do mês: estimado (provisionado) x realmente pago (guia, lançada quando for paga, em geral no mês seguinte).
+    // Imposto: estimado (provisionado) x realmente pago (guia, lançada quando for paga; pertence ao mês da receita).
     const taxPaidOn = c.row?.tax_paid_on ? String(c.row.tax_paid_on).split("-").reverse().join("/") : "";
     const taxDiff = c.taxPaid != null ? r2(c.taxEst - c.taxPaid) : null;
-    const taxBox = `<div class="mb-4">
-      <div class="flex flex-wrap items-center gap-2 mb-2">
-        <h3 class="font-heading text-sm font-semibold text-brand-navy mr-auto">Imposto de ${MONTHS[fin.month - 1].toLowerCase()} (estimado x pago)</h3>
-        <button type="button" data-fin="edit-month" class="text-sm text-brand-slate underline">${c.taxPaid != null ? "Editar imposto pago" : "Lançar imposto pago"}</button>
-      </div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        ${card("Imposto estimado", money(c.taxEst), c.row?.tax_received_override != null ? "Valor ajustado à mão" : `${pctFmt(Number(fin.settings.tax_rate))} do recebido`)}
-        ${card("Imposto pago (guia)", c.taxPaid != null ? money(c.taxPaid) : "—", c.taxPaid != null ? (taxPaidOn ? `Pago em ${taxPaidOn}` : "Valor da guia paga") : "Ainda não pago. Lance quando pagar a guia")}
-        ${card("Diferença (estimado − pago)", taxDiff != null ? money(taxDiff) : "—", taxDiff == null ? "Aparece depois de lançar o pago" : taxDiff > 0 ? "Provisionado a mais" : taxDiff < 0 ? "Provisionado a menos" : "Igual ao estimado")}
-      </div>
-    </div>`;
-    const cards = `<div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+    const taxPaidBtn = `<button type="button" data-fin="edit-month" class="underline hover:text-brand-navy">${c.taxPaid != null ? "Editar" : "Lançar imposto pago"}</button>`;
+    const cards = `<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-4">
       ${card("Faturado", money(c.billed), `Imposto previsto ${money(c.taxPlanned)}`)}
       ${card("Recebido", money(c.received), c.billed ? `${pctFmt(c.received / c.billed)} do faturado` : "")}
       ${card("Meta de receita do mês", c.goal != null ? money(c.goal) : "—", missing != null ? (missing > 0 ? `Faltam ${money(missing)}` : `Meta superada em ${money(-missing)}`) : "Defina em “Ajustar o mês”")}
-      ${card(taxLabel, money(c.taxUsed), c.taxIsEstimate ? `${pctFmt(Number(fin.settings.tax_rate))} do recebido` : `Estimado: ${money(c.taxEst)}`)}
       ${card("Despesas planejadas", money(c.planned))}
       ${card("Despesas executadas", money(c.executed), c.planned ? `${money(r2(c.executed - c.planned))} vs planejado` : "")}
+      ${card("Imposto estimado", money(c.taxEst), c.row?.tax_received_override != null ? "Valor ajustado à mão" : `${pctFmt(Number(fin.settings.tax_rate))} do recebido`)}
+      ${card("Imposto pago (guia)", c.taxPaid != null ? money(c.taxPaid) : "—", c.taxPaid != null ? `${taxPaidOn ? `Pago em ${taxPaidOn} · ` : ""}${taxPaidBtn}` : `Ainda não pago · ${taxPaidBtn}`)}
+      ${card("Imposto: estimado − pago", taxDiff != null ? money(taxDiff) : "—", taxDiff == null ? "Aparece depois de lançar o pago" : taxDiff > 0 ? "Provisionado a mais" : taxDiff < 0 ? "Provisionado a menos" : "Igual ao estimado")}
       ${card("Lucro projetado", money(c.profitPlanned), "faturado − imposto − planejado", signCls(c.profitPlanned))}
-      ${card("Lucro realizado", money(c.profit), "recebido − imposto − executado", signCls(c.profit))}
+      ${card("Lucro realizado", money(c.profit), c.taxIsEstimate ? "recebido − imposto estimado − executado" : "recebido − imposto pago − executado", signCls(c.profit))}
     </div>
     <p class="text-sm text-brand-slate mb-4">Divisão do lucro realizado: ${partners.map((p) => `${esc(p)} <strong class="text-brand-navy tabular-nums ${signCls(c.profit)}">${money(r2(c.profit * share))}</strong>`).join(" · ")} · distribuído no mês: <strong class="text-brand-navy tabular-nums">${money(c.distributed)}</strong>${c.row?.note ? `<br><span class="text-xs">Observação do mês: ${esc(c.row.note)}</span>` : ""}</p>` + fundBox;
 
@@ -478,7 +469,7 @@
       ? `<p class="text-sm mb-3"><button type="button" data-fin="copy-exp" class="text-brand-navy underline">Copiar as despesas de ${MONTHS[fin.month - 2]} para ${MONTHS[fin.month - 1]}</button> <span class="text-xs text-brand-slate">(copia descrição, tipo e valor planejado; o executado fica zerado)</span></p>`
       : "";
 
-    return picker + cards + taxBox + revSection + copyBtn + expSection;
+    return picker + cards + revSection + copyBtn + expSection;
   }
 
   // --------------------------------------------------------------------------
