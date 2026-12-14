@@ -2945,3 +2945,52 @@ create policy team_all on public.process_links for all to authenticated
 grant select, insert, delete on table public.process_links to authenticated;
 grant all on table public.process_links to service_role;
 revoke all on table public.process_links from anon;
+
+-- ============================================================================
+-- 60. Tarefas ligadas a um prazo ou evento (ex.: o prazo é do advogado, que delega uma tarefa ao estagiário)
+-- A tarefa continua sendo uma atividade normal (aparece na Agenda, no Meu dia e no Kanban);
+-- parent_id só indica a qual prazo/evento ela pertence. Apagar o prazo/evento NÃO apaga a tarefa.
+-- ============================================================================
+
+alter table public.process_activities
+  add column if not exists parent_id bigint references public.process_activities(id) on delete set null;
+
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'process_activities_parent_not_self') then
+    alter table public.process_activities add constraint process_activities_parent_not_self check (parent_id is null or parent_id <> id);
+  end if;
+end $$;
+
+create index if not exists process_activities_parent_idx on public.process_activities (parent_id) where parent_id is not null;
+
+create or replace function public.process_activities_parent_chk()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  pk text;
+begin
+  if new.parent_id is not null then
+    if new.kind <> 'tarefa' then
+      raise exception 'Só tarefas podem ser ligadas a um prazo ou a um evento.';
+    end if;
+    select kind into pk from public.process_activities where id = new.parent_id;
+    if pk is null or pk not in ('prazo', 'evento') then
+      raise exception 'A tarefa só pode ser ligada a um prazo ou a um evento.';
+    end if;
+  end if;
+  if tg_op = 'UPDATE' and old.kind in ('prazo', 'evento') and new.kind <> old.kind
+     and exists (select 1 from public.process_activities where parent_id = new.id) then
+    raise exception 'Este % tem tarefas ligadas. Desfaça a ligação antes de mudar o tipo.', old.kind;
+  end if;
+  return new;
+end $$;
+
+revoke execute on function public.process_activities_parent_chk() from public, anon, authenticated;
+
+drop trigger if exists process_activities_parent_trg on public.process_activities;
+create trigger process_activities_parent_trg
+  before insert or update of parent_id, kind on public.process_activities
+  for each row execute function public.process_activities_parent_chk();
