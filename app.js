@@ -69,7 +69,7 @@ async function boot() {
     await enterApp(data.session.user);
   } else {
     // Quem abre um link do Nemo (ex.: #atividade/123) sem estar logado: guardamos o destino
-    // para abrir depois do login pela Microsoft, que recarrega a página por inteiro.
+    // para abrir depois do login pela Microsoft, que recarrega a página.
     try {
       if (bootHash && !/access_token|refresh_token|provider_token/.test(bootHash)) sessionStorage.setItem("nemoPendingHash", bootHash);
     } catch (e) { /* sem armazenamento: só não lembra o destino */ }
