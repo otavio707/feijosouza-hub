@@ -2558,20 +2558,23 @@
       if (cnjBtn) {
         const num = cnjBtn.dataset.copyCnj;
         const ok = () => flash(`Número copiado: ${num}`);
-        const fb = () => {
-          try {
-            const ta = document.createElement("textarea");
-            ta.value = num;
-            ta.style.position = "fixed";
-            ta.style.opacity = "0";
-            document.body.appendChild(ta);
-            ta.select();
-            const done = document.execCommand("copy");
-            ta.remove();
-            done ? ok() : flash("Não consegui copiar. Selecione o número e use Ctrl+C.", "error");
-          } catch (e) { flash("Não consegui copiar. Selecione o número e use Ctrl+C.", "error"); }
-        };
-        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(num).then(ok, fb); else fb();
+        const erro = () => flash("Não consegui copiar. Selecione o número e use Ctrl+C.", "error");
+        let copiado = false;
+        try {
+          // Cópia síncrona dentro do clique: não depende de permissão do navegador.
+          const ta = document.createElement("textarea");
+          ta.value = num;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          copiado = document.execCommand("copy");
+          ta.remove();
+        } catch (e) { copiado = false; }
+        if (copiado) ok();
+        else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(num).then(ok, erro);
+        else erro();
         return;
       }
       const fol = t.closest("[data-proc-folder]");
