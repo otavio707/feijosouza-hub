@@ -2947,9 +2947,9 @@ grant all on table public.process_links to service_role;
 revoke all on table public.process_links from anon;
 
 -- ============================================================================
--- 60. Tarefas ligadas a um prazo ou evento (ex.: o prazo é do advogado, que delega uma tarefa ao estagiário)
+-- 60. Tarefas ligadas a um prazo, evento ou audiência (ex.: o prazo é do advogado, que delega uma tarefa ao estagiário)
 -- A tarefa continua sendo uma atividade normal (aparece na Agenda, no Meu dia e no Kanban);
--- parent_id só indica a qual prazo/evento ela pertence. Apagar o prazo/evento NÃO apaga a tarefa.
+-- parent_id só indica a qual prazo/evento/audiência ela pertence. Apagar o prazo/evento/audiência NÃO apaga a tarefa.
 -- ============================================================================
 
 alter table public.process_activities
@@ -2974,16 +2974,16 @@ declare
 begin
   if new.parent_id is not null then
     if new.kind <> 'tarefa' then
-      raise exception 'Só tarefas podem ser ligadas a um prazo ou a um evento.';
+      raise exception 'Só tarefas podem ser ligadas a um prazo, evento ou audiência.';
     end if;
     select kind into pk from public.process_activities where id = new.parent_id;
-    if pk is null or pk not in ('prazo', 'evento') then
-      raise exception 'A tarefa só pode ser ligada a um prazo ou a um evento.';
+    if pk is null or pk not in ('prazo', 'evento', 'audiencia') then
+      raise exception 'A tarefa só pode ser ligada a um prazo, evento ou audiência.';
     end if;
   end if;
-  if tg_op = 'UPDATE' and old.kind in ('prazo', 'evento') and new.kind <> old.kind
+  if tg_op = 'UPDATE' and old.kind in ('prazo', 'evento', 'audiencia') and new.kind <> old.kind
      and exists (select 1 from public.process_activities where parent_id = new.id) then
-    raise exception 'Este % tem tarefas ligadas. Desfaça a ligação antes de mudar o tipo.', old.kind;
+    raise exception 'Este item tem tarefas ligadas. Desfaça a ligação antes de mudar o tipo.';
   end if;
   return new;
 end $$;
