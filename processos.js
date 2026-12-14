@@ -2794,9 +2794,9 @@
     const [acts, ts] = await Promise.all([
       fetchAll(() =>
         db.from("process_activities")
-          .select("id,process_id,kind,title,due_date,due_time,status,responsible_id,participants,context_label,completed_at")
+          .select("id,process_id,kind,title,due_date,due_time,status,responsible_id,following_id,participants,context_label,completed_at")
           .or(OPEN_OR_DONE_TODAY())
-          .eq("responsible_id", uid)
+          .or(`responsible_id.eq.${uid},following_id.eq.${uid}`)
           .order("due_date").order("id")
       ),
       db.from("process_timesheets").select("minutes,work_date").eq("user_id", uid).gte("work_date", mondayISO(0)).lte("work_date", mondayISO(6)),
@@ -2834,10 +2834,12 @@
     const p = md.procs.get(a.process_id);
     const sub = p ? `${p.title || "Sem título"}${p.cnj_number ? " · " + p.cnj_number : ""}` : a.context_label || (a.process_id ? "" : "Sem processo");
     const done = a.status === "concluida";
+    const withWho = a.following_id === currentUser?.id && a.responsible_id && a.responsible_id !== currentUser?.id
+      ? ` <span class="${TS_CHIP} border-violet-200 bg-violet-50 text-violet-800 font-normal">Com ${esc(String(personName(a.responsible_id) || "—").split(" ")[0])}</span>` : "";
     return `<li class="md-row ${done ? "is-done" : ""}">
       <button type="button" data-md-done="${a.id}" class="md-ck ${done ? "is-checked" : ""}" aria-label="${done ? "Reabrir" : "Marcar como concluída"}" title="${done ? "Concluída hoje. Clique para reabrir" : "Marcar como concluída"}"></button>
       <div class="min-w-0 cursor-pointer" data-md-open="${a.id}">
-        <p class="text-sm font-medium text-brand-navy ${done ? "line-through" : ""}">${actBadge(a.kind)} ${esc(a.title)}</p>
+        <p class="text-sm font-medium text-brand-navy ${done ? "line-through" : ""}">${actBadge(a.kind)} ${esc(a.title)}${withWho}</p>
         <p class="text-xs text-brand-slate truncate">${esc(sub)}</p>
       </div>
       <div class="text-right text-xs whitespace-nowrap" data-md-open="${a.id}">
@@ -3813,7 +3815,7 @@
   // Agenda: visões em lista, por dia, por semana e por mês, com os filtros do Astrea
   // --------------------------------------------------------------------------
 
-  const AG_COLS = "id,process_id,kind,title,due_date,due_time,end_date,end_time,status,priority,alert_days,location,notes,responsible_id,participants,created_by,tags,responsible_label,context_label,completed_at,completed_by,kanban_column_id,reviewer_id,executor_id,series_id";
+  const AG_COLS = "id,process_id,kind,title,due_date,due_time,end_date,end_time,status,priority,alert_days,location,notes,responsible_id,participants,created_by,tags,responsible_label,context_label,completed_at,completed_by,kanban_column_id,reviewer_id,executor_id,following_id,series_id";
   const AG_STATUS = { open: "Em aberto", done: "Concluídas", cancel: "Canceladas", all: "Todas" };
   const AG_ATTRIB = { resp: "Responsáveis", env: "Envolvidos", criou: "Quem criou" };
   const AG_PERIOD = { next30: "Atrasadas e próximos 30 dias", today: "Hoje", week: "Esta semana", month: "Este mês", all: "Todas as datas", custom: "Escolher datas…" };
@@ -3927,7 +3929,7 @@
       if (ag.tag && !(a.tags || []).includes(ag.tag)) return false;
       if (sel) {
         let ok;
-        if (ag.attrib === "resp") ok = a.responsible_id ? sel.has(a.responsible_id) : sel.has("none");
+        if (ag.attrib === "resp") ok = (a.responsible_id ? sel.has(a.responsible_id) : sel.has("none")) || (!!a.following_id && sel.has(a.following_id));
         else if (ag.attrib === "env") ok = (a.participants || []).length ? a.participants.some((id) => sel.has(id)) : sel.has("none");
         else ok = a.created_by ? sel.has(a.created_by) : sel.has("none");
         if (!ok) return false;
@@ -3943,8 +3945,8 @@
   }
 
   function agAvatars(a) {
-    const uniq = [...new Set([a.responsible_id, ...(a.participants || [])].filter(Boolean))];
-    const av = uniq.slice(0, 3).map((id, i) => `<span class="ag-av ${i === 0 && id === a.responsible_id ? "is-resp" : ""}" title="${esc(personName(id) || "—")}${id === a.responsible_id ? " (responsável)" : ""}">${esc(initials(personName(id)) || "?")}</span>`).join("");
+    const uniq = [...new Set([a.responsible_id, a.following_id, ...(a.participants || [])].filter(Boolean))];
+    const av = uniq.slice(0, 3).map((id, i) => `<span class="ag-av ${i === 0 && id === a.responsible_id ? "is-resp" : ""}" title="${esc(personName(id) || "—")}${id === a.responsible_id ? " (responsável)" : id === a.following_id ? " (acompanhando)" : ""}">${esc(initials(personName(id)) || "?")}</span>`).join("");
     const more = uniq.length > 3 ? `<span class="ag-av">+${uniq.length - 3}</span>` : "";
     const lab = !a.responsible_id && a.responsible_label ? `<span class="text-xs text-brand-slate">${esc(a.responsible_label)}</span>` : "";
     return av + more + lab;
@@ -4526,7 +4528,7 @@
     if (kb.person) {
       const me = kb.person === "me" ? currentUser?.id : kb.person;
       if (kb.person === "none") { if (a.responsible_id || (a.participants || []).length) return false; }
-      else if (a.responsible_id !== me && !(a.participants || []).includes(me)) return false;
+      else if (a.responsible_id !== me && a.following_id !== me && !(a.participants || []).includes(me)) return false;
     }
     const words = norm(kb.q).split(/\s+/).filter(Boolean);
     if (words.length) {
