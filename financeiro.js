@@ -395,7 +395,7 @@
     const taxPaidOn = c.row?.tax_paid_on ? String(c.row.tax_paid_on).split("-").reverse().join("/") : "";
     const taxDiff = c.taxPaid != null ? r2(c.taxEst - c.taxPaid) : null;
     const taxPaidBtn = `<button type="button" data-fin="edit-month" class="underline hover:text-brand-navy">${c.taxPaid != null ? "Editar" : "Lançar imposto pago"}</button>`;
-    const cards = `<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-4">
+    const cards = `<style>.fin-cards{display:grid;gap:.75rem;grid-template-columns:repeat(2,minmax(0,1fr))}@media(min-width:640px){.fin-cards{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(min-width:1024px){.fin-cards{grid-template-columns:repeat(5,minmax(0,1fr))}}</style><div class="fin-cards mb-4">
       ${card("Faturado", money(c.billed), `Imposto previsto ${money(c.taxPlanned)}`)}
       ${card("Recebido", money(c.received), c.billed ? `${pctFmt(c.received / c.billed)} do faturado` : "")}
       ${card("Meta de receita do mês", c.goal != null ? money(c.goal) : "—", missing != null ? (missing > 0 ? `Faltam ${money(missing)}` : `Meta superada em ${money(-missing)}`) : "Defina em “Ajustar o mês”")}
