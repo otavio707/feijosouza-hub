@@ -2863,3 +2863,85 @@ create policy own_timer on public.timesheet_timers for all to authenticated
   with check (user_id = auth.uid());
 
 grant select, insert, update, delete on table public.timesheet_timers to authenticated;
+
+-- ============================================================================
+-- 59. Árvore processual: vínculos entre processos
+-- ============================================================================
+-- Liga processos entre si. Três tipos:
+--   derivado: related_id é derivado de process_id (recurso, incidente, cumprimento
+--             de sentença...). process_id é o principal.
+--   apenso:   related_id está apensado a process_id (process_id é o principal).
+--   conexo:   os dois têm relação, sem hierarquia. Guardado uma vez só, com
+--             process_id < related_id.
+-- Regras: um processo só tem um principal (derivado ou apenso); não pode haver
+-- ciclo; o mesmo par de processos só se liga uma vez. Ao apagar um processo, os
+-- vínculos dele somem junto (os outros processos continuam).
+-- ============================================================================
+
+create table if not exists public.process_links (
+  id bigint generated always as identity primary key,
+  process_id bigint not null references public.processes (id) on delete cascade,
+  related_id bigint not null references public.processes (id) on delete cascade,
+  kind text not null,
+  created_by uuid default auth.uid(),
+  created_at timestamptz not null default now(),
+  constraint process_links_kind_check check (kind in ('derivado', 'apenso', 'conexo')),
+  constraint process_links_distinct_check check (process_id <> related_id),
+  constraint process_links_conexo_order_check check (kind <> 'conexo' or process_id < related_id)
+);
+
+-- O mesmo par de processos só se liga uma vez, em qualquer tipo ou ordem.
+create unique index if not exists process_links_pair_uidx
+  on public.process_links (least(process_id, related_id), greatest(process_id, related_id));
+
+-- Um processo só tem um principal.
+create unique index if not exists process_links_one_parent_uidx
+  on public.process_links (related_id) where kind in ('derivado', 'apenso');
+
+create index if not exists process_links_process_idx on public.process_links (process_id);
+create index if not exists process_links_related_idx on public.process_links (related_id);
+
+-- Impede ciclo: o principal não pode ser derivado/apenso (direto ou indireto) do próprio filho.
+create or replace function public.process_links_no_cycle()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if new.kind in ('derivado', 'apenso') then
+    if exists (
+      with recursive up(id) as (
+        select new.process_id
+        union
+        select l.process_id
+          from public.process_links l
+          join up on l.related_id = up.id
+         where l.kind in ('derivado', 'apenso')
+      )
+      select 1 from up where id = new.related_id
+    ) then
+      raise exception 'Esse vínculo criaria um ciclo entre os processos.' using errcode = 'P0001';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+revoke execute on function public.process_links_no_cycle() from public, anon, authenticated;
+
+drop trigger if exists process_links_no_cycle on public.process_links;
+create trigger process_links_no_cycle
+  before insert or update on public.process_links
+  for each row execute function public.process_links_no_cycle();
+
+alter table public.process_links enable row level security;
+
+-- Toda a equipe vê e mexe nos vínculos, como nos demais dados dos processos.
+drop policy if exists team_all on public.process_links;
+create policy team_all on public.process_links for all to authenticated
+  using (true)
+  with check (true);
+
+grant select, insert, delete on table public.process_links to authenticated;
+grant all on table public.process_links to service_role;
+revoke all on table public.process_links from anon;
