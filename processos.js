@@ -1173,7 +1173,7 @@
       <div class="fixed inset-0 z-50 bg-black/40 flex items-start justify-center overflow-y-auto p-4" data-proc="amodal-backdrop">
         <div class="card w-full max-w-xl mt-6" role="dialog" aria-modal="true">
           <h3 class="font-heading text-base font-semibold text-brand-navy mb-4">${m.id == null ? "Adicionar" : "Editar"} <span id="af-heading">${esc(k.label.toLowerCase())}</span></h3>
-          ${m.parentId ? `<p class="mb-3 text-sm rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-brand-slate">Tarefa ligada a: <b class="text-brand-navy">${esc(m.parentTitle || "prazo")}</b>. Ela aparece normalmente na Agenda de quem for o responsável.</p>` : ""}
+          ${m.parentId ? `<p class="mb-3 text-sm rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-brand-slate">Tarefa ligada a: <b class="text-brand-navy">${esc(m.parentTitle || "prazo")}</b></p>` : ""}
           <div class="grid sm:grid-cols-2 gap-3">
             ${fld("Tipo", `<select id="af-kind" class="${INPUT} mt-1" ${m.parentId ? "disabled" : ""}>${Object.entries(ACT_KINDS).map(([key, v]) => `<option value="${key}" ${d.kind === key ? "selected" : ""}>${v.label}</option>`).join("")}</select>`)}
             ${fld(m.id == null ? "Situação" : "Situação", `<select id="af-status" class="${INPUT} mt-1">${Object.entries(ACT_STATUS).map(([key, l]) => `<option value="${key}" ${d.status === key ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
