@@ -2994,3 +2994,91 @@ drop trigger if exists process_activities_parent_trg on public.process_activitie
 create trigger process_activities_parent_trg
   before insert or update of parent_id, kind on public.process_activities
   for each row execute function public.process_activities_parent_chk();
+
+-- ============================================================================
+-- 61. Kanban: quem executou continua acompanhando o cartão na Revisão e no Para protocolo
+-- ----------------------------------------------------------------------------
+-- Quando o cartão vai para o revisor ou para a controladoria, o responsável passa a ser
+-- outra pessoa. following_id guarda quem executou, para o cartão continuar aparecendo no
+-- Meu dia e na Agenda dele até a conclusão. Ao voltar para trabalho, a marca sai.
+-- ============================================================================
+
+alter table public.process_activities
+  add column if not exists following_id uuid references public.profiles(id) on delete set null;
+
+create index if not exists process_activities_following_idx on public.process_activities (following_id) where following_id is not null;
+
+create or replace function public.kanban_handoff() returns trigger
+language plpgsql
+set search_path to 'public'
+as $fn$
+declare
+  v_new_name text;
+  v_new_done boolean;
+  v_board uuid;
+  v_old_name text;
+  v_old_handoff boolean;
+  v_proto uuid;
+begin
+  if new.kanban_column_id is not distinct from old.kanban_column_id then
+    return new;
+  end if;
+  new.kanban_moved_at := now();
+  -- responsável trocado de propósito nesta mesma gravação: respeita e não mexe
+  if new.responsible_id is distinct from old.responsible_id
+     or new.responsible_label is distinct from old.responsible_label then
+    return new;
+  end if;
+  if new.kanban_column_id is null then
+    return new;
+  end if;
+
+  select lower(name), is_done, board_id into v_new_name, v_new_done, v_board
+    from public.kanban_columns where id = new.kanban_column_id;
+  if old.kanban_column_id is not null then
+    select lower(name) into v_old_name from public.kanban_columns where id = old.kanban_column_id;
+  end if;
+  v_old_handoff := coalesce(v_old_name like 'revis%' or v_old_name like 'para protocolo%', false);
+
+  if v_new_name like 'revis%' then
+    if new.reviewer_id is not null and new.reviewer_id is distinct from new.responsible_id then
+      if not v_old_handoff and new.responsible_id is not null then
+        new.executor_id := new.responsible_id;
+      end if;
+      new.responsible_id := new.reviewer_id;
+      new.responsible_label := null;
+      new.following_id := case when new.executor_id is distinct from new.responsible_id then new.executor_id else null end;
+    end if;
+  elsif v_new_name like 'para protocolo%' then
+    select protocol_user_id into v_proto from public.kanban_boards where id = v_board;
+    if v_proto is not null and new.responsible_id is distinct from v_proto then
+      if not v_old_handoff and new.responsible_id is not null then
+        new.executor_id := new.responsible_id;
+      end if;
+      new.responsible_id := v_proto;
+      new.responsible_label := null;
+      new.following_id := case when new.executor_id is distinct from new.responsible_id then new.executor_id else null end;
+    end if;
+  elsif v_old_handoff and not coalesce(v_new_done, false) then
+    -- voltou da revisão/protocolo para trabalho: devolve a quem executou (sem e-mail)
+    new.following_id := null;
+    if new.executor_id is not null and new.responsible_id is distinct from new.executor_id then
+      new.responsible_id := new.executor_id;
+      new.responsible_label := null;
+      new.delegation_notified_to := new.executor_id::text;
+    end if;
+  end if;
+  return new;
+end
+$fn$;
+
+-- Cartões que já estão na Revisão ou no Para protocolo: quem executou passa a acompanhar.
+update public.process_activities a
+   set following_id = a.executor_id
+  from public.kanban_columns c
+ where c.id = a.kanban_column_id
+   and (lower(c.name) like 'revis%' or lower(c.name) like 'para protocolo%')
+   and a.status in ('a_fazer', 'em_andamento')
+   and a.executor_id is not null
+   and a.responsible_id is distinct from a.executor_id
+   and a.following_id is null;
