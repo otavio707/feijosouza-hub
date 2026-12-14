@@ -122,6 +122,9 @@
     actions: [],
     subjects: [],
     openActs: [],
+    links: [], // vínculos entre processos (árvore processual)
+    lmodal: null, // janela "Vincular processo existente"
+    lrm: null, // vínculo aguardando confirmação para ser desfeito
     listView: "lista", // "lista" | "pastas"
     actFilter: "abertas",
     hKind: "",
@@ -197,7 +200,7 @@
   }
 
   async function loadList() {
-    const [list, parties, people, folders, actions, subjects, openActs] = await Promise.all([
+    const [list, parties, people, folders, actions, subjects, openActs, links] = await Promise.all([
       fetchAll(() =>
         db.from("processes")
           .select("id,cnj_number,title,client_name,folder,folder_id,kind,action_type,subject,court,instance,status,responsible_id,last_movement_on")
@@ -212,8 +215,11 @@
       fetchAll(() => db.from("action_types").select("id,name").order("id")),
       fetchAll(() => db.from("subject_types").select("id,name").order("id")),
       fetchOpenActs(),
+      fetchAll(() => db.from("process_links").select("id,process_id,related_id,kind").order("id")).catch(() => []),
     ]);
     st.list = list;
+    st.links = links;
+    linkCache.idx = null;
     st.parties = parties;
     setPeople(people);
     st.folders = folders.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
@@ -281,6 +287,321 @@
         return q.split(/\s+/).every((w) => hay.includes(w));
       })
       .sort((a, b) => String(b.last_movement_on || "").localeCompare(String(a.last_movement_on || "")) || b.id - a.id);
+  }
+
+
+  // --------------------------------------------------------------------------
+  // Árvore processual: principal, derivados (recursos, incidentes), apensos e conexos
+  // --------------------------------------------------------------------------
+
+  const LINK_KIND = { derivado: "Derivado", apenso: "Apenso", conexo: "Conexo" };
+  const LINK_CHIP = { derivado: "border-sky-200 bg-sky-50 text-sky-800", apenso: "border-amber-200 bg-amber-50 text-amber-800", conexo: "border-slate-200 bg-slate-50 text-slate-700" };
+  const linkCache = { idx: null, listRef: null, map: null };
+
+  function procMap() {
+    if (linkCache.listRef !== st.list) {
+      linkCache.listRef = st.list;
+      linkCache.map = new Map(st.list.map((r) => [r.id, r]));
+    }
+    return linkCache.map;
+  }
+
+  // parentOf: filho → { linkId, id (principal), kind }; kids: principal → [{ linkId, id, kind }]; conexos: processo → [{ linkId, id }]
+  function linkIdx() {
+    if (linkCache.idx) return linkCache.idx;
+    const parentOf = new Map(), kids = new Map(), conexos = new Map();
+    for (const l of st.links) {
+      if (l.kind === "conexo") {
+        for (const [a, b] of [[l.process_id, l.related_id], [l.related_id, l.process_id]]) {
+          if (!conexos.has(a)) conexos.set(a, []);
+          conexos.get(a).push({ linkId: l.id, id: b });
+        }
+      } else {
+        parentOf.set(l.related_id, { linkId: l.id, id: l.process_id, kind: l.kind });
+        if (!kids.has(l.process_id)) kids.set(l.process_id, []);
+        kids.get(l.process_id).push({ linkId: l.id, id: l.related_id, kind: l.kind });
+      }
+    }
+    return (linkCache.idx = { parentOf, kids, conexos });
+  }
+
+  function linkRoot(id) {
+    const { parentOf } = linkIdx();
+    const seen = new Set([id]);
+    let cur = id;
+    while (parentOf.has(cur) && !seen.has(parentOf.get(cur).id)) {
+      cur = parentOf.get(cur).id;
+      seen.add(cur);
+    }
+    return cur;
+  }
+
+  const procTitleOf = (id) => procMap().get(id)?.title || "Processo " + id;
+  const linkChip = (kind) => `<span class="${TS_CHIP} ${LINK_CHIP[kind] || LINK_CHIP.conexo}">${esc(LINK_KIND[kind] || kind)}</span>`;
+
+  // Cartão "Processos relacionados" do resumo do processo.
+  function linksCardHtml(p) {
+    const { kids, conexos } = linkIdx();
+    const pm = procMap();
+    const rm = (linkId) => `<button type="button" data-link-rm="${linkId}" class="text-xs underline ${st.lrm === linkId ? "text-rose-700" : "text-brand-slate"} whitespace-nowrap">${st.lrm === linkId ? "Confirmar: desvincular" : "Desvincular"}</button>`;
+    const node = (id, depth, kind, linkId) => {
+      const r = pm.get(id);
+      const here = id === p.id;
+      const sub = r ? (r.kind === "caso" ? "Caso" + (r.cnj_number ? " · " + r.cnj_number : "") : r.cnj_number || "Sem número") + (r.status !== "ativo" ? " · " + (STATUS[r.status] || r.status) : "") : "";
+      return `<li class="flex items-start gap-2 py-1.5" style="padding-left:${depth * 20}px">
+        <span class="text-brand-slate text-sm leading-5">${depth ? "↳" : "•"}</span>
+        <div class="min-w-0 flex-1">
+          <p class="text-sm leading-5 ${here ? "font-semibold text-brand-navy" : "text-brand-navy"}">${here ? esc(r?.title || p.title) : `<button type="button" data-proc-open="${id}" class="underline text-left">${esc(r?.title || "Processo " + id)}</button>`}${here ? ` <span class="text-xs font-normal text-brand-slate">(este)</span>` : ""} ${kind ? linkChip(kind) : depth === 0 && (kids.get(id) || []).length ? `<span class="${TS_CHIP} border-violet-200 bg-violet-50 text-violet-800">Principal</span>` : ""}</p>
+          <p class="text-xs text-brand-slate">${esc(sub)}</p>
+        </div>
+        ${linkId ? rm(linkId) : ""}
+      </li>`;
+    };
+    const seen = new Set();
+    const walk = (id, depth, kind, linkId) => {
+      if (seen.has(id)) return "";
+      seen.add(id);
+      return node(id, depth, kind, linkId) + (kids.get(id) || []).map((k) => walk(k.id, depth + 1, k.kind, k.linkId)).join("");
+    };
+    const root = linkRoot(p.id);
+    const hasTree = (kids.get(root) || []).length > 0;
+    const treeHtml = hasTree ? `<ul class="divide-y divide-slate-100">${walk(root, 0, null, null)}</ul>` : "";
+    const cx = conexos.get(p.id) || [];
+    const cxHtml = cx.length
+      ? `<div class="${hasTree ? "border-t border-slate-100 mt-3 pt-3" : ""}"><p class="text-xs text-brand-slate mb-1">Conexos / relacionados</p><ul class="divide-y divide-slate-100">${cx.map((c) => node(c.id, 0, "conexo", c.linkId).replace("•", "↔")).join("")}</ul></div>`
+      : "";
+    const empty = !hasTree && !cx.length ? `<p class="text-sm text-brand-slate">Este ${p.kind === "caso" ? "caso" : "processo"} não está ligado a nenhum outro. Use os botões abaixo para ligar um recurso (como Agravo de Instrumento), um apenso ou um processo conexo.</p>` : "";
+    return `
+      <div class="card" id="proc-links-card">
+        <h3 class="font-heading text-base font-semibold text-brand-navy mb-2">Processos relacionados</h3>
+        ${empty}${treeHtml}${cxHtml}
+        <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1">
+          <button type="button" data-proc="link-open" class="text-sm underline text-brand-navy">Vincular processo existente</button>
+          <button type="button" data-proc="link-new" class="text-sm underline text-brand-navy">Novo processo derivado</button>
+        </div>
+      </div>`;
+  }
+
+  // Linha "↳ Derivado de …" no cabeçalho do processo.
+  function parentLineHtml(p) {
+    const pr = linkIdx().parentOf.get(p.id);
+    if (!pr) return "";
+    return `<p class="text-sm text-brand-slate">↳ ${esc(LINK_KIND[pr.kind] || "Derivado")} de <button type="button" data-proc-open="${pr.id}" class="underline">${esc(procTitleOf(pr.id))}</button></p>`;
+  }
+
+  // Ordena as linhas da lista para que derivados e apensos fiquem logo abaixo do principal.
+  function treeOrder(rows) {
+    const { parentOf, kids } = linkIdx();
+    if (!st.links.length) return rows.map((r) => ({ r, depth: 0 }));
+    const inRows = new Set(rows.map((r) => r.id));
+    const pos = new Map(rows.map((r, i) => [r.id, i]));
+    const out = [];
+    const seen = new Set();
+    const add = (r, depth, kind) => {
+      if (seen.has(r.id)) return;
+      seen.add(r.id);
+      out.push({ r, depth, kind });
+      const ch = (kids.get(r.id) || []).filter((k) => inRows.has(k.id)).sort((a, b) => pos.get(a.id) - pos.get(b.id));
+      for (const k of ch) add(rows[pos.get(k.id)], depth + 1, k.kind);
+    };
+    for (const r of rows) {
+      const pr = parentOf.get(r.id);
+      if (pr && inRows.has(pr.id)) continue; // entra embaixo do principal
+      add(r, 0, null);
+    }
+    for (const r of rows) add(r, 0, null); // proteção contra ciclos
+    return out;
+  }
+
+  // Texto de apoio abaixo do título, na lista: de quem é derivado e com quem é conexo.
+  function listLinkNotes(row, depth) {
+    const { parentOf, kids, conexos } = linkIdx();
+    const bits = [];
+    const pr = parentOf.get(row.id);
+    if (pr && depth === 0) bits.push(`↳ ${(LINK_KIND[pr.kind] || "Derivado").toLowerCase()} de ${esc(clip(procTitleOf(pr.id), 70))}`);
+    const nk = (kids.get(row.id) || []).length;
+    if (nk) bits.push(`${nk} vinculado${nk > 1 ? "s" : ""} (derivados/apensos)`);
+    const cx = conexos.get(row.id) || [];
+    if (cx.length) bits.push(`conexo a ${cx.slice(0, 2).map((c) => esc(clip(procTitleOf(c.id), 50))).join("; ")}${cx.length > 2 ? ` e mais ${cx.length - 2}` : ""}`);
+    return bits.length ? `<p class="text-xs text-violet-700">${bits.join(" · ")}</p>` : "";
+  }
+
+  // ---- Janela "Vincular processo existente" ----
+
+  const LINK_RELS = [
+    ["tem_derivado", "O outro é derivado deste (recurso, incidente, cumprimento…)"],
+    ["derivado_de", "Este é derivado do outro (o outro é o principal)"],
+    ["tem_apenso", "O outro é apenso a este"],
+    ["apenso_de", "Este é apenso ao outro"],
+    ["conexo", "Conexo / relacionado (mesmo nível, sem principal)"],
+  ];
+
+  function linkedWith(id) {
+    const out = new Set();
+    for (const l of st.links) {
+      if (l.process_id === id) out.add(l.related_id);
+      if (l.related_id === id) out.add(l.process_id);
+    }
+    return out;
+  }
+
+  function linkCandidates(lm) {
+    const cur = st.detail?.process;
+    if (!cur) return [];
+    const skip = linkedWith(cur.id);
+    skip.add(cur.id);
+    const q = norm(lm.q).trim();
+    if (!q) {
+      if (!cur.client_name) return [];
+      return st.list.filter((r) => !skip.has(r.id) && r.client_name === cur.client_name).slice(0, 8);
+    }
+    const partyByProc = new Map();
+    for (const x of st.parties) {
+      if (!partyByProc.has(x.process_id)) partyByProc.set(x.process_id, []);
+      partyByProc.get(x.process_id).push(x.name);
+    }
+    const words = q.split(/\s+/);
+    return st.list
+      .filter((r) => {
+        if (skip.has(r.id)) return false;
+        const hay = norm([r.title, r.cnj_number, r.client_name, ...(partyByProc.get(r.id) || [])].join(" | "));
+        return words.every((w) => hay.includes(w));
+      })
+      .slice(0, 8);
+  }
+
+  function linkResultsHtml() {
+    const lm = st.lmodal;
+    if (!lm) return "";
+    const list = linkCandidates(lm);
+    if (!list.length) return `<p class="text-sm text-brand-slate py-2">${lm.q.trim() ? "Nenhum processo encontrado." : "Digite o nome, o número do processo ou o cliente."}</p>`;
+    return `<p class="text-xs text-brand-slate mb-1">${lm.q.trim() ? "Resultados" : "Outros processos do mesmo cliente"}</p><ul class="divide-y divide-slate-100 border border-slate-200 rounded-lg">${list.map((r) => `
+      <li><button type="button" data-link-pick="${r.id}" class="w-full text-left px-3 py-2 hover:bg-slate-50 ${lm.picked === r.id ? "bg-slate-100" : ""}">
+        <p class="text-sm text-brand-navy">${esc(r.title)}</p>
+        <p class="text-xs text-brand-slate">${esc(r.cnj_number || "Sem número")}${r.client_name ? " · " + esc(r.client_name) : ""}${r.status !== "ativo" ? " · " + esc(STATUS[r.status] || r.status) : ""}</p>
+      </button></li>`).join("")}</ul>`;
+  }
+
+  function linkModalHtml() {
+    const lm = st.lmodal;
+    const cur = st.detail.process;
+    const picked = lm.picked != null ? procMap().get(lm.picked) : null;
+    return `
+      <div class="fixed inset-0 z-50 bg-black/40 flex items-start justify-center overflow-y-auto p-4" data-proc="lmodal-backdrop">
+        <div class="card w-full max-w-xl mt-10" role="dialog" aria-modal="true">
+          <h3 class="font-heading text-base font-semibold text-brand-navy mb-1">Vincular processo existente</h3>
+          <p class="text-sm text-brand-slate mb-4">A partir de: <span class="text-brand-navy">${esc(cur.title)}</span></p>
+          <label class="text-xs text-brand-slate block">Como os dois se relacionam
+            <select id="plk-rel" class="${INPUT} mt-1">${LINK_RELS.map(([k, l]) => `<option value="${k}" ${lm.rel === k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+          </label>
+          <label class="text-xs text-brand-slate block mt-3">Buscar o outro processo
+            <input id="plk-q" type="search" value="${esc(lm.q)}" placeholder="Nome, número CNJ, cliente ou parte" class="${INPUT} mt-1" autocomplete="off" />
+          </label>
+          ${picked ? `<p class="mt-3 text-sm text-brand-navy">Selecionado: <b>${esc(picked.title)}</b> <span class="text-xs text-brand-slate">${esc(picked.cnj_number || "")}</span></p>` : ""}
+          <div id="plk-results" class="mt-3">${linkResultsHtml()}</div>
+          <p id="plk-error" class="mt-3 text-sm text-rose-700 ${lm.error ? "" : "hidden"}">${esc(lm.error || "")}</p>
+          <div class="mt-5 flex flex-wrap items-center gap-3">
+            <button type="button" data-proc="link-save" class="btn-primary">Vincular</button>
+            <button type="button" data-proc="link-cancel" class="text-sm text-brand-slate underline">Cancelar</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function renderLinkModal() {
+    const host = $("proc-lmodal");
+    if (!host) return;
+    host.innerHTML = st.lmodal ? linkModalHtml() : "";
+    if (st.lmodal) {
+      const q = $("plk-q");
+      if (q) { q.focus(); const n = q.value.length; q.setSelectionRange(n, n); }
+    }
+  }
+
+  function setLinkError(text) {
+    if (st.lmodal) st.lmodal.error = text;
+    const el = $("plk-error");
+    if (el) { el.textContent = text || ""; el.classList.toggle("hidden", !text); }
+  }
+
+  function openLinkModal() {
+    if (!st.detail) return;
+    st.lmodal = { rel: "tem_derivado", q: "", picked: null, error: null };
+    renderLinkModal();
+  }
+
+  // Vincula p (processo aberto) com o processo escolhido, conforme a relação marcada.
+  // Devolve { process_id, related_id, kind } ou { error }.
+  function planLink(curId, otherId, rel) {
+    if (otherId == null) return { error: "Escolha o outro processo na lista." };
+    if (linkedWith(curId).has(otherId)) return { error: "Esses dois processos já estão vinculados." };
+    if (rel === "conexo") return { process_id: Math.min(curId, otherId), related_id: Math.max(curId, otherId), kind: "conexo" };
+    const principalIsCur = rel === "tem_derivado" || rel === "tem_apenso";
+    const kind = rel === "tem_apenso" || rel === "apenso_de" ? "apenso" : "derivado";
+    const parent = principalIsCur ? curId : otherId;
+    const child = principalIsCur ? otherId : curId;
+    const { parentOf } = linkIdx();
+    if (parentOf.has(child)) {
+      return { error: `“${procTitleOf(child)}” já é derivado ou apenso de “${procTitleOf(parentOf.get(child).id)}”. Cada processo só pode ter um principal: desvincule o anterior antes.` };
+    }
+    if (linkRoot(parent) === child) {
+      return { error: "Esse vínculo criaria um ciclo entre os processos (o principal acabaria sendo derivado dele mesmo)." };
+    }
+    return { process_id: parent, related_id: child, kind };
+  }
+
+  function linkFriendly(e) {
+    const msg = e?.message || String(e);
+    if (/ciclo/i.test(msg)) return "Esse vínculo criaria um ciclo entre os processos.";
+    if (/one_parent|pair_uidx|duplicate key/i.test(msg)) return "Esses processos já estão vinculados, ou o processo já tem um principal.";
+    if (/relation .*process_links|does not exist/i.test(msg)) return "A árvore processual ainda não está disponível neste ambiente.";
+    return "Não foi possível vincular: " + msg;
+  }
+
+  async function reloadLinks() {
+    try {
+      st.links = await fetchAll(() => db.from("process_links").select("id,process_id,related_id,kind").order("id"));
+    } catch (e) {
+      st.links = [];
+    }
+    linkCache.idx = null;
+  }
+
+  async function saveLink() {
+    const lm = st.lmodal;
+    const cur = st.detail?.process;
+    if (!lm || !cur) return;
+    const plan = planLink(cur.id, lm.picked, lm.rel);
+    if (plan.error) return setLinkError(plan.error);
+    const btn = document.querySelector('[data-proc="link-save"]');
+    if (btn) btn.disabled = true;
+    try {
+      const { error } = await db.from("process_links").insert({ process_id: plan.process_id, related_id: plan.related_id, kind: plan.kind });
+      if (error) throw error;
+      st.lmodal = null;
+      renderLinkModal();
+      await reloadLinks();
+      render();
+      flash("Processos vinculados.");
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      setLinkError(linkFriendly(e));
+    }
+  }
+
+  async function removeLink(linkId) {
+    if (st.lrm !== linkId) { st.lrm = linkId; return render(); }
+    st.lrm = null;
+    try {
+      const { error } = await db.from("process_links").delete().eq("id", linkId);
+      if (error) throw error;
+      await reloadLinks();
+      render();
+      flash("Vínculo desfeito. Os dois processos continuam cadastrados.");
+    } catch (e) {
+      render();
+      flash("Não foi possível desfazer o vínculo: " + (e.message || e), "error");
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -395,9 +716,10 @@
     if (st.listView === "pastas") return foldersGridHtml();
     const rows = filtered();
     const acts = openActsByProc();
+    const ordered = treeOrder(rows);
     const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
     if (st.page >= pages) st.page = pages - 1;
-    const slice = rows.slice(st.page * PAGE_SIZE, (st.page + 1) * PAGE_SIZE);
+    const slice = ordered.slice(st.page * PAGE_SIZE, (st.page + 1) * PAGE_SIZE);
     const respOpts =
       `<option value="">Todos os responsáveis</option><option value="__mine" ${st.fResp === "__mine" ? "selected" : ""}>Meus processos</option>` +
       st.people.map((p) => `<option value="${esc(p.id)}" ${st.fResp === p.id ? "selected" : ""}>${esc(p.full_name || "—")}</option>`).join("") +
@@ -410,11 +732,12 @@
       `<option value="">Todas as pastas</option><option value="__none" ${st.fFolder === "__none" ? "selected" : ""}>Sem pasta</option>` +
       st.folders.map((f) => `<option value="${esc(f.id)}" ${st.fFolder === String(f.id) ? "selected" : ""}>${esc(f.name)}</option>`).join("");
     const body = slice.length
-      ? slice.map((r) => `
-          <tr class="border-t border-slate-100 hover:bg-slate-50 cursor-pointer" data-proc-open="${r.id}">
-            <td class="px-3 py-2 align-top">
-              <p class="text-sm font-medium text-brand-navy">${esc(r.title)}</p>
+      ? slice.map(({ r, depth, kind }) => `
+          <tr class="border-t border-slate-100 hover:bg-slate-50 cursor-pointer ${depth ? "bg-slate-50/60" : ""}" data-proc-open="${r.id}">
+            <td class="px-3 py-2 align-top" ${depth ? `style="padding-left:${12 + depth * 22}px"` : ""}>
+              <p class="text-sm font-medium text-brand-navy">${depth ? `<span class="text-brand-slate font-normal">↳</span> ` : ""}${esc(r.title)}${depth && kind ? ` ${linkChip(kind)}` : ""}</p>
               <p class="text-xs text-brand-slate">${r.kind === "caso" ? "Caso" + (r.cnj_number ? " · " + esc(r.cnj_number) : "") : esc(r.cnj_number || "Sem número")}${r.status !== "ativo" ? ` · ${esc(STATUS[r.status])}` : ""}</p>
+              ${listLinkNotes(r, depth)}
             </td>
             <td class="px-3 py-2 align-top text-sm">${esc(r.client_name || "—")}${folderLink(r)}</td>
             <td class="px-3 py-2 align-top text-sm">${esc(r.action_type || "—")}${r.subject ? `<p class="text-xs text-brand-slate">${esc(r.subject)}</p>` : ""}${r.court ? `<p class="text-xs text-brand-slate">${esc(r.court)}</p>` : ""}</td>
@@ -584,6 +907,7 @@
       <div class="flex flex-wrap items-start gap-3 mb-4">
         <div class="min-w-0">
           <h2 class="font-heading text-lg font-semibold text-brand-navy">${esc(p.title)}</h2>
+          ${parentLineHtml(p)}
           <p class="text-sm text-brand-slate">${esc(KINDS[p.kind] || "Processo")}${p.kind === "caso" ? (p.cnj_number ? ` · ${esc(p.cnj_number)}` : "") : ` · ${esc(p.cnj_number || "Sem número")}`} · ${esc(STATUS[p.status] || p.status)}${p.instance ? ` · ${esc(p.instance)}` : ""}</p>
           <p class="text-sm text-brand-slate">Cliente: ${esc(p.client_name || "—")}${p.folder_id ? ` · Pasta: <button type="button" data-proc-folder="${esc(p.folder_id)}" class="underline">${esc(folderName(p))}</button>` : ""} · Responsável: ${esc(personName(p.responsible_id) || "—")}</p>
         </div>
@@ -656,6 +980,7 @@
               ${parties}
             </div>
           </div>
+          ${linksCardHtml(p)}
         </div>
         <div class="space-y-4">
           <div class="card">
@@ -936,6 +1261,7 @@
       }
     });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && st.amodal) { st.amodal = null; renderActModal(); } });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && st.lmodal) { st.lmodal = null; renderLinkModal(); } });
   }
 
   // ---- Comentários da atividade (com @menção de colegas) ----
@@ -1259,8 +1585,18 @@
   // Formulário (criar / editar)
   // --------------------------------------------------------------------------
 
-  function openForm(id, folder) {
-    if (id == null) {
+  function openForm(id, folder, link) {
+    if (id == null && link && st.detail) {
+      // Novo processo derivado: já nasce com cliente, pasta, responsável, assunto e partes do principal.
+      const p = st.detail.process;
+      st.modal = {
+        id: null,
+        draft: { status: "ativo", kind: "processo", responsible_id: p.responsible_id || currentUser?.id || null, folder: folderName(p), client_name: p.client_name || "", title: p.title || "", subject: p.subject || "" },
+        parties: st.detail.parties.length ? st.detail.parties.map((x) => ({ name: x.name, role: x.role || "", is_client: !!x.is_client })) : [{ name: "", role: "", is_client: false }],
+        error: null,
+        link: { parentId: p.id, kind: "derivado" },
+      };
+    } else if (id == null) {
       const f = folder || null;
       const client = f ? (st.list.find((r) => String(r.folder_id) === String(f.id) && r.client_name) || {}).client_name || "" : "";
       st.modal = { id: null, draft: { status: "ativo", kind: "processo", responsible_id: currentUser?.id || null, folder: f ? f.name : "", client_name: client }, parties: [{ name: "", role: "", is_client: false }], error: null };
@@ -1289,7 +1625,14 @@
     return `
       <div class="fixed inset-0 z-50 bg-black/40 flex items-start justify-center overflow-y-auto p-4" data-proc="modal-backdrop">
         <div class="card w-full max-w-3xl mt-6" role="dialog" aria-modal="true">
-          <h3 class="font-heading text-base font-semibold text-brand-navy mb-4">${m.id == null ? "Novo processo ou caso" : "Editar " + (d.kind === "caso" ? "caso" : "processo")}</h3>
+          <h3 class="font-heading text-base font-semibold text-brand-navy mb-4">${m.link ? "Novo processo vinculado" : m.id == null ? "Novo processo ou caso" : "Editar " + (d.kind === "caso" ? "caso" : "processo")}</h3>
+          ${m.link ? `<div class="mb-4 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm text-violet-900">
+            <p>Será vinculado a: <b>${esc(procTitleOf(m.link.parentId))}</b></p>
+            <label class="text-xs block mt-2">Tipo de vínculo
+              <select id="pf-linkkind" class="${INPUT} mt-1">${[["derivado", "Derivado (recurso, incidente, cumprimento…)"], ["apenso", "Apenso"], ["conexo", "Conexo / relacionado"]].map(([k, l]) => `<option value="${k}" ${m.link.kind === k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+            </label>
+            <p class="text-xs mt-2">Já vieram copiados do principal: cliente, pasta, responsável, assunto, título e partes. Ajuste o que for diferente (número, ação, foro, partes do recurso).</p>
+          </div>` : ""}
           <datalist id="dl-clients">${[...new Set(st.list.map((r) => r.client_name).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")).map((n) => `<option value="${esc(n)}"></option>`).join("")}</datalist>
           <datalist id="dl-folders">${st.folders.map((f) => `<option value="${esc(f.name)}"></option>`).join("")}</datalist>
           <datalist id="dl-actions">${st.actions.map((a) => `<option value="${esc(a.name)}"></option>`).join("")}</datalist>
@@ -1460,11 +1803,19 @@
         const { error } = await db.from("process_parties").insert(r.parties.map((x) => ({ ...x, process_id: id })));
         if (error) throw error;
       }
+      let linkMsg = "";
+      if (m.id == null && m.link) {
+        const kind = $("pf-linkkind")?.value || m.link.kind;
+        const a = m.link.parentId;
+        const lrow = kind === "conexo" ? { process_id: Math.min(a, id), related_id: Math.max(a, id), kind } : { process_id: a, related_id: id, kind };
+        const { error } = await db.from("process_links").insert(lrow);
+        linkMsg = error ? " Mas não foi possível criar o vínculo: " + linkFriendly(error) + " Use “Vincular processo existente” para ligar depois." : "";
+      }
       st.modal = null;
       renderModal();
       await loadList();
-      await openProcess(id, st.tab);
-      flash("Processo salvo.");
+      await openProcess(id, m.link ? "resumo" : st.tab);
+      flash(m.link && !linkMsg ? "Processo criado e vinculado." : "Processo salvo." + linkMsg);
     } catch (e) {
       if (btn) btn.disabled = false;
       setModalError(friendly(e));
@@ -1966,9 +2317,10 @@
     return null;
   };
 
-  window.hubModalOpen = () => !!(st.modal || st.amodal || md.picker || tsm.open);
+  window.hubModalOpen = () => !!(st.modal || st.lmodal || st.amodal || md.picker || tsm.open);
   window.hubCloseModals = () => {
     if (st.modal) { st.modal = null; renderModal(); }
+    if (st.lmodal) { st.lmodal = null; renderLinkModal(); }
     if (st.amodal) { st.amodal = null; renderActModal(); }
     if (md.picker) closePicker();
     if (tsm.open) closeTsModal();
@@ -1979,6 +2331,7 @@
     ensureWired();
     st.token++;
     st.modal = null;
+    if (st.lmodal) { st.lmodal = null; renderLinkModal(); }
     st.back = (s.back || []).map((b) => ({ ...b }));
     st.fromHome = s.fromHome || null;
     st.page = s.page || 0;
@@ -2012,6 +2365,7 @@
     st.view = "detail";
     st.openId = id;
     st.tab = tab || "resumo";
+    st.lrm = null;
     st.hKind = ""; st.hQ = ""; st.hShown = 50;
     st.detail = null;
     render();
@@ -2055,6 +2409,7 @@
         const b = e.target.closest(".back-link");
         if (!b || !panel.contains(b)) return;
         if (st.modal) { st.modal = null; renderModal(); }
+        if (st.lmodal) { st.lmodal = null; renderLinkModal(); }
         if (st.amodal) { st.amodal = null; renderActModal(); }
         if (st.view !== "list" || st.back.length) {
           e.preventDefault();
@@ -2074,12 +2429,20 @@
         st.hShown = 50;
         renderHistList();
       }
+      if (e.target.id === "plk-q" && st.lmodal) {
+        st.lmodal.q = e.target.value;
+        st.lmodal.error = null;
+        const res = $("plk-results");
+        if (res) res.innerHTML = linkResultsHtml();
+        setLinkError("");
+      }
     });
     root.addEventListener("change", (e) => {
       if (e.target.id === "proc-fstatus") { st.fStatus = e.target.value; st.page = 0; render(); }
       if (e.target.id === "proc-fkind") { st.fKind = e.target.value; st.page = 0; render(); }
       if (e.target.id === "proc-ffolder") { st.fFolder = e.target.value; st.page = 0; render(); }
       if (e.target.id === "proc-fresp") { st.fResp = e.target.value; st.page = 0; render(); }
+      if (e.target.id === "plk-rel" && st.lmodal) { st.lmodal.rel = e.target.value; setLinkError(""); }
     });
     root.addEventListener("click", (e) => {
       const t = e.target;
@@ -2113,6 +2476,14 @@
       }
       const tsd = t.closest("[data-ts-del]");
       if (tsd) return void deleteTimesheet(Number(tsd.dataset.tsDel));
+      const lrm = t.closest("[data-link-rm]");
+      if (lrm) return void removeLink(Number(lrm.dataset.linkRm));
+      const lpk = t.closest("[data-link-pick]");
+      if (lpk && st.lmodal) {
+        st.lmodal.picked = Number(lpk.dataset.linkPick);
+        st.lmodal.error = null;
+        return renderLinkModal();
+      }
       const fol = t.closest("[data-proc-folder]");
       if (fol) return void openFolder(fol.dataset.procFolder);
       const row = t.closest("[data-proc-open]");
@@ -2135,6 +2506,11 @@
         case "cancel": st.modal = null; return renderModal();
         case "modal-backdrop": if (t === act) { st.modal = null; renderModal(); } return;
         case "save": return void saveForm();
+        case "link-open": return openLinkModal();
+        case "link-new": return openForm(null, null, true);
+        case "link-cancel": st.lmodal = null; return renderLinkModal();
+        case "lmodal-backdrop": if (t === act) { st.lmodal = null; renderLinkModal(); } return;
+        case "link-save": return void saveLink();
         case "delete": return void deleteProcess();
         case "add-party": syncParties(); st.modal.parties.push({ name: "", role: "", is_client: false }); return renderModal();
         case "gen-title": {
@@ -2176,12 +2552,14 @@
     if (resp && !resp.disabled) d.responsible_id = resp.value || null;
     const val = g("pf-value");
     d.cause_value = val ? val : null;
+    const lk = $("pf-linkkind");
+    if (lk && st.modal.link) st.modal.link.kind = lk.value;
   }
 
   function ensureWired() {
     const root = $("proc-root");
     if (!root || st.wired) return;
-    root.innerHTML = `<div id="proc-flash" class="hidden"></div><div id="proc-body"></div><div id="proc-modal"></div>`;
+    root.innerHTML = `<div id="proc-flash" class="hidden"></div><div id="proc-body"></div><div id="proc-modal"></div><div id="proc-lmodal"></div>`;
     wire(root);
     st.wired = true;
   }
