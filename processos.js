@@ -347,7 +347,7 @@
     const node = (id, depth, kind, linkId) => {
       const r = pm.get(id);
       const here = id === p.id;
-      const sub = r ? (r.kind === "caso" ? "Caso" + (r.cnj_number ? " · " + r.cnj_number : "") : r.cnj_number || "Sem número") + (r.status !== "ativo" ? " · " + (STATUS[r.status] || r.status) : "") : "";
+      const sub = r ? [r.action_type, r.kind === "caso" ? "Caso" + (r.cnj_number ? " · " + r.cnj_number : "") : r.cnj_number || "Sem número", r.status !== "ativo" ? STATUS[r.status] || r.status : ""].filter(Boolean).join(" · ") : "";
       return `<li class="flex items-start gap-2 py-1.5" style="padding-left:${depth * 20}px">
         <span class="text-brand-slate text-sm leading-5">${depth ? "↳" : "•"}</span>
         <div class="min-w-0 flex-1">
@@ -386,7 +386,8 @@
   function parentLineHtml(p) {
     const pr = linkIdx().parentOf.get(p.id);
     if (!pr) return "";
-    return `<p class="text-sm text-brand-slate">↳ ${esc(LINK_KIND[pr.kind] || "Derivado")} de <button type="button" data-proc-open="${pr.id}" class="underline">${esc(procTitleOf(pr.id))}</button></p>`;
+    const act = p.action_type ? `${esc(p.action_type)}, ${esc((LINK_KIND[pr.kind] || "Derivado").toLowerCase())}` : esc(LINK_KIND[pr.kind] || "Derivado");
+    return `<p class="text-sm text-brand-slate">↳ ${act} de <button type="button" data-proc-open="${pr.id}" class="underline">${esc(procTitleOf(pr.id))}</button></p>`;
   }
 
   // Ordena as linhas da lista para que derivados e apensos fiquem logo abaixo do principal.
