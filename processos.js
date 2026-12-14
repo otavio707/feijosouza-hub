@@ -1134,7 +1134,7 @@
   function openActFormNow(id, kind, ctx) {
     const where = ctx?.ctx || "detail";
     const pid = ctx && "processId" in ctx ? ctx.processId : st.openId;
-    const extra = { after: ctx?.after || null, procTitle: ctx?.procTitle || "", backTo: ctx?.backTo || null };
+    const extra = { after: ctx?.after || null, procTitle: ctx?.procTitle || "", backTo: ctx?.backTo || null, parentId: ctx?.parentId || null, parentTitle: ctx?.parentTitle || "", parentBack: ctx?.parentBack || null };
     if (id == null) {
       st.amodal = { id: null, ctx: where, process_id: pid, ...extra, draft: { kind: kind || "tarefa", title: "", due_date: ctx?.date || todayISO(), due_time: "", end_time: "", end_date: "", priority: "", alert_days: 0, location: "", status: "a_fazer", responsible_id: currentUser?.id || null, reviewer_id: null, series_id: null, participants: [], notes: "", kanban_column_id: ctx?.kbColumn || kbDefaultCol() }, error: null };
     } else {
@@ -1173,8 +1173,9 @@
       <div class="fixed inset-0 z-50 bg-black/40 flex items-start justify-center overflow-y-auto p-4" data-proc="amodal-backdrop">
         <div class="card w-full max-w-xl mt-6" role="dialog" aria-modal="true">
           <h3 class="font-heading text-base font-semibold text-brand-navy mb-4">${m.id == null ? "Adicionar" : "Editar"} <span id="af-heading">${esc(k.label.toLowerCase())}</span></h3>
+          ${m.parentId ? `<p class="mb-3 text-sm rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-brand-slate">Tarefa ligada a: <b class="text-brand-navy">${esc(m.parentTitle || "prazo")}</b>. Ela aparece normalmente na Agenda de quem for o responsável.</p>` : ""}
           <div class="grid sm:grid-cols-2 gap-3">
-            ${fld("Tipo", `<select id="af-kind" class="${INPUT} mt-1">${Object.entries(ACT_KINDS).map(([key, v]) => `<option value="${key}" ${d.kind === key ? "selected" : ""}>${v.label}</option>`).join("")}</select>`)}
+            ${fld("Tipo", `<select id="af-kind" class="${INPUT} mt-1" ${m.parentId ? "disabled" : ""}>${Object.entries(ACT_KINDS).map(([key, v]) => `<option value="${key}" ${d.kind === key ? "selected" : ""}>${v.label}</option>`).join("")}</select>`)}
             ${fld(m.id == null ? "Situação" : "Situação", `<select id="af-status" class="${INPUT} mt-1">${Object.entries(ACT_STATUS).map(([key, l]) => `<option value="${key}" ${d.status === key ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
             ${m.ctx !== "detail" ? `<p class="sm:col-span-2 text-sm text-brand-slate">${m.process_id ? `Processo ou caso: <span class="font-medium text-brand-navy">${esc(m.procTitle || "—")}</span> <button type="button" data-proc="act-open-proc" class="underline ml-1">Abrir</button>` : "Atividade avulsa (sem processo)."}</p>` : ""}
             ${fld("Título", `<input id="af-title" type="text" maxlength="1000" value="${esc(d.title)}" placeholder="Ex.: Decisão — prazo para recurso" class="${INPUT} mt-1" />`, "sm:col-span-2")}
@@ -1235,7 +1236,22 @@
         case "cm-pick": return cmPick(act.dataset.id);
         case "cm-del": return void deleteComment(Number(act.dataset.id));
         case "act-save": return void saveActivity();
-        case "act-cancel": st.amodal = null; return renderActModal();
+        case "act-cancel": { const pb = st.amodal?.parentBack; st.amodal = null; renderActModal(); if (pb) pb(); return; }
+        case "kid-add": {
+          const m = st.amodal;
+          const a = (m.getAct && m.getAct()) || m.act;
+          const opts = m.opts || {};
+          return openActForm(null, "tarefa", { ctx: m.ctx, processId: a.process_id, procTitle: m.procTitle, backTo: m.backTo, date: a.due_date, after: m.after, parentId: a.id, parentTitle: a.title, parentBack: () => openActDetails((opts.getAct && opts.getAct()) || a, opts) });
+        }
+        case "kid-open": {
+          const m = st.amodal;
+          const kid = Number(act.dataset.id);
+          return void (async () => {
+            const { data, error } = await db.from("process_activities").select("*").eq("id", kid).single();
+            if (error || !data) return;
+            openActDetails(data, { ctx: m.ctx, after: m.after, backTo: m.backTo, procTitle: m.procTitle, toggle: null, getAct: null });
+          })();
+        }
         case "amodal-backdrop": if (t === act) { st.amodal = null; renderActModal(); } return;
         case "act-delete": return void deleteActivity();
         case "act-close": st.amodal = null; return renderActModal();
@@ -1297,6 +1313,53 @@
     if (m.comments === false) return `<p class="text-xs text-brand-slate">Comentários indisponíveis no momento.</p>`;
     if (!m.comments.length) return `<p class="text-xs text-brand-slate">Nenhum comentário ainda.</p>`;
     return m.comments.map((c) => commentItemHtml(m, c)).join("");
+  }
+
+  // Tarefas ligadas a um prazo ou evento (ex.: o advogado tem o prazo e delega uma tarefa ao estagiário).
+  const PARENT_KINDS = ["prazo", "evento"];
+
+  function kidsListHtml(m) {
+    if (m.kids === null || m.kids === undefined) return `<p class="text-sm text-brand-slate">Carregando…</p>`;
+    if (m.kids === false) return `<p class="text-sm text-brand-slate">Não foi possível carregar as tarefas deste item.</p>`;
+    if (!m.kids.length) return `<p class="text-sm text-brand-slate">Nenhuma tarefa ligada ainda. Crie uma abaixo para, por exemplo, pedir a um colega que faça ou ajude.</p>`;
+    const done = m.kids.filter((x) => x.status === "concluida").length;
+    return `<p class="text-xs text-brand-slate mb-1">${done} de ${m.kids.length} ${m.kids.length === 1 ? "tarefa concluída" : "tarefas concluídas"}</p>
+      <ul class="divide-y divide-slate-100 border border-slate-200 rounded-lg">${m.kids.map((x) => {
+        const fin = x.status === "concluida" || x.status === "cancelada";
+        return `<li><button type="button" data-proc="kid-open" data-id="${x.id}" class="w-full text-left px-3 py-2 hover:bg-slate-50">
+          <p class="text-sm ${fin ? "line-through text-brand-slate" : "text-brand-navy"}">${esc(x.title)}</p>
+          <p class="text-xs text-brand-slate">${esc(formatDateBR(x.due_date))} · ${esc(x.responsible_id ? personName(x.responsible_id) || "—" : "Sem responsável")} · ${esc(ACT_STATUS[x.status] || x.status)}</p>
+        </button></li>`;
+      }).join("")}</ul>`;
+  }
+
+  function kidsSectionHtml(m, a) {
+    if (!m.id || !PARENT_KINDS.includes(a.kind)) return "";
+    const lbl = (ACT_KINDS[a.kind]?.label || "item").toLowerCase();
+    return `<div class="mt-5 border-t border-slate-200 pt-4" id="kids-section">
+      <h4 class="text-sm font-semibold text-brand-navy mb-2">Tarefas deste ${esc(lbl)}</h4>
+      <div id="kids-list">${kidsListHtml(m)}</div>
+      <button type="button" data-proc="kid-add" class="mt-3 text-sm underline text-brand-navy">+ Tarefa para este ${esc(lbl)}</button>
+    </div>`;
+  }
+
+  function renderKids() {
+    const m = st.amodal;
+    const el = $("kids-list");
+    if (m && m.view === "detail" && el) el.innerHTML = kidsListHtml(m);
+  }
+
+  async function loadKids(m) {
+    if (!m || !m.id) return;
+    try {
+      const { data, error } = await db.from("process_activities").select("id,title,due_date,status,responsible_id").eq("parent_id", m.id).order("due_date").order("id");
+      if (error) throw error;
+      m.kids = data || [];
+    } catch (e) {
+      console.warn("Tarefas do prazo:", e);
+      m.kids = false;
+    }
+    if (st.amodal === m) renderKids();
   }
 
   function commentsSectionHtml(m) {
@@ -1462,6 +1525,7 @@
             ${a.notes ? `<div class="sm:col-span-2"><dt class="text-xs text-brand-slate">Observações</dt><dd class="text-sm text-brand-navy mt-0.5 whitespace-pre-wrap break-words">${esc(a.notes)}</dd></div>` : ""}
           </dl>
           ${m.extra ? m.extra() : ""}
+          ${kidsSectionHtml(m, a)}
           ${commentsSectionHtml(m)}
           <div class="mt-5 flex flex-wrap items-center gap-3">
             <button type="button" data-proc="act-edit" class="btn-primary">Editar</button>
@@ -1475,9 +1539,10 @@
   // ctx: { ctx: "detail"|"agenda", after, backTo, procTitle, toggle(id), getAct() }
   function openActDetails(a, ctx) {
     const own = !!ctx?.extra; // o Kanban traz o próprio seletor de coluna; nos demais, o padrão
-    st.amodal = { view: "detail", id: a.id, act: a, ctx: ctx?.ctx || "detail", process_id: a.process_id, after: ctx?.after || null, backTo: ctx?.backTo || null, procTitle: ctx?.procTitle || "", toggle: ctx?.toggle || null, getAct: ctx?.getAct || null, extra: ctx?.extra || actColExtra, onMove: ctx?.onMove || actColMove, comments: null, cmDraft: "", cmDelArm: null };
+    st.amodal = { view: "detail", id: a.id, act: a, ctx: ctx?.ctx || "detail", process_id: a.process_id, after: ctx?.after || null, backTo: ctx?.backTo || null, procTitle: ctx?.procTitle || "", toggle: ctx?.toggle || null, getAct: ctx?.getAct || null, extra: ctx?.extra || actColExtra, onMove: ctx?.onMove || actColMove, comments: null, cmDraft: "", cmDelArm: null, kids: null, opts: ctx || {} };
     renderActModal();
     loadComments(st.amodal);
+    if (PARENT_KINDS.includes(a.kind)) loadKids(st.amodal);
     if (!own) actColLoad(a.id);
   }
 
@@ -1937,6 +2002,7 @@
     if (btn) btn.disabled = true;
     try {
       const row = r.row;
+      if (m.id == null && m.parentId) row.parent_id = m.parentId;
       const prev = m.id == null ? null : (m.prev || st.detail?.activities.find((x) => x.id === m.id));
       const wasDone = prev?.status === "concluida";
       if (row.status === "concluida") {
@@ -2007,9 +2073,12 @@
       st.amodal = null;
       renderActModal();
       if (seriesMsg) { try { flash(seriesMsg); } catch (_) {} }
-      if (m.after) { await m.after(); return; }
-      await refreshDetail();
-      if (!seriesMsg) flash("Atividade salva.");
+      if (m.after) await m.after();
+      else {
+        await refreshDetail();
+        if (!seriesMsg) flash("Atividade salva.");
+      }
+      if (m.parentBack) { try { m.parentBack(); } catch (_) {} }
     } catch (e) {
       if (btn) btn.disabled = false;
       setActError("Não foi possível salvar: " + (e.message || e));
