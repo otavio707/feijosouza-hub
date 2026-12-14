@@ -393,7 +393,6 @@
     }</div>`;
     // Imposto: estimado (provisionado) x realmente pago (guia, lançada quando for paga; pertence ao mês da receita).
     const taxPaidOn = c.row?.tax_paid_on ? String(c.row.tax_paid_on).split("-").reverse().join("/") : "";
-    const taxDiff = c.taxPaid != null ? r2(c.taxEst - c.taxPaid) : null;
     const taxPaidBtn = `<button type="button" data-fin="edit-month" class="underline hover:text-brand-navy">${c.taxPaid != null ? "Editar" : "Lançar imposto pago"}</button>`;
     const cards = `<div class="fin-cards mb-4">
       ${card("Faturado", money(c.billed), `Imposto previsto ${money(c.taxPlanned)}`)}
@@ -401,9 +400,8 @@
       ${card("Meta de receita do mês", c.goal != null ? money(c.goal) : "—", missing != null ? (missing > 0 ? `Faltam ${money(missing)}` : `Meta superada em ${money(-missing)}`) : "Defina em “Ajustar o mês”")}
       ${card("Despesas planejadas", money(c.planned))}
       ${card("Despesas executadas", money(c.executed), c.planned ? `${money(r2(c.executed - c.planned))} vs planejado` : "")}
-      ${card("Imposto estimado", money(c.taxEst), c.row?.tax_received_override != null ? "Valor ajustado à mão" : `${pctFmt(Number(fin.settings.tax_rate))} do recebido`)}
       ${card("Imposto pago (guia)", c.taxPaid != null ? money(c.taxPaid) : "—", c.taxPaid != null ? `${taxPaidOn ? `Pago em ${taxPaidOn} · ` : ""}${taxPaidBtn}` : `Ainda não pago · ${taxPaidBtn}`)}
-      ${card("Imposto: estimado − pago", taxDiff != null ? money(taxDiff) : "—", taxDiff == null ? "Aparece depois de lançar o pago" : taxDiff > 0 ? "Provisionado a mais" : taxDiff < 0 ? "Provisionado a menos" : "Igual ao estimado")}
+      ${card("Imposto estimado (referência)", money(c.taxEst), c.row?.tax_received_override != null ? "Valor ajustado à mão" : `${pctFmt(Number(fin.settings.tax_rate))} do recebido`)}
       ${card("Lucro projetado", money(c.profitPlanned), "faturado − imposto − planejado", signCls(c.profitPlanned))}
       ${card("Lucro realizado", money(c.profit), c.taxIsEstimate ? "recebido − imposto estimado − executado" : "recebido − imposto pago − executado", signCls(c.profit))}
     </div>
