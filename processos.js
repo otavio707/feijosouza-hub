@@ -909,8 +909,8 @@
         <div class="min-w-0">
           <h2 class="font-heading text-lg font-semibold text-brand-navy">${esc(p.title)}</h2>
           ${parentLineHtml(p)}
-          <p class="text-sm text-brand-slate">${esc(KINDS[p.kind] || "Processo")}${p.kind === "caso" ? (p.cnj_number ? ` · ${esc(p.cnj_number)}` : "") : ` · ${esc(p.cnj_number || "Sem número")}`} · ${esc(STATUS[p.status] || p.status)}${p.instance ? ` · ${esc(p.instance)}` : ""}</p>
-          <p class="text-sm text-brand-slate">Cliente: ${esc(p.client_name || "—")}${p.folder_id ? ` · Pasta: <button type="button" data-proc-folder="${esc(p.folder_id)}" class="underline">${esc(folderName(p))}</button>` : ""} · Responsável: ${esc(personName(p.responsible_id) || "—")}</p>
+          <p class="text-sm text-brand-slate">${esc(KINDS[p.kind] || "Processo")}${p.cnj_number ? ` · <button type="button" data-copy-cnj="${esc(p.cnj_number)}" title="Clique para copiar o número" class="underline decoration-dotted hover:text-brand-navy select-all">${esc(p.cnj_number)}</button>` : (p.kind === "caso" ? "" : " · Sem número")} · ${esc(STATUS[p.status] || p.status)}${p.instance ? ` · ${esc(p.instance)}` : ""}</p>
+          <p class="text-sm text-brand-slate">Cliente: ${p.client_name && p.folder_id ? `<button type="button" data-proc-folder="${esc(p.folder_id)}" title="Abrir a pasta do cliente" class="underline hover:text-brand-navy">${esc(p.client_name)}</button>` : esc(p.client_name || "—")}${p.folder_id ? ` · Pasta: <button type="button" data-proc-folder="${esc(p.folder_id)}" class="underline">${esc(folderName(p))}</button>` : ""} · Responsável: ${esc(personName(p.responsible_id) || "—")}</p>
         </div>
         <div class="flex items-center gap-2 sm:ml-auto">
           <details class="relative" data-proc-menu>
@@ -2553,6 +2553,26 @@
         st.lmodal.picked = Number(lpk.dataset.linkPick);
         st.lmodal.error = null;
         return renderLinkModal();
+      }
+      const cnjBtn = t.closest("[data-copy-cnj]");
+      if (cnjBtn) {
+        const num = cnjBtn.dataset.copyCnj;
+        const ok = () => flash(`Número copiado: ${num}`);
+        const fb = () => {
+          try {
+            const ta = document.createElement("textarea");
+            ta.value = num;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            const done = document.execCommand("copy");
+            ta.remove();
+            done ? ok() : flash("Não consegui copiar. Selecione o número e use Ctrl+C.", "error");
+          } catch (e) { flash("Não consegui copiar. Selecione o número e use Ctrl+C.", "error"); }
+        };
+        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(num).then(ok, fb); else fb();
+        return;
       }
       const fol = t.closest("[data-proc-folder]");
       if (fol) return void openFolder(fol.dataset.procFolder);
