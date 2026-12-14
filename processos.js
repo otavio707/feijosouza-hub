@@ -1316,7 +1316,7 @@
   }
 
   // Tarefas ligadas a um prazo ou evento (ex.: o advogado tem o prazo e delega uma tarefa ao estagiário).
-  const PARENT_KINDS = ["prazo", "evento"];
+  const PARENT_KINDS = ["prazo", "evento", "audiencia"];
 
   function kidsListHtml(m) {
     if (m.kids === null || m.kids === undefined) return `<p class="text-sm text-brand-slate">Carregando…</p>`;
@@ -1336,10 +1336,11 @@
   function kidsSectionHtml(m, a) {
     if (!m.id || !PARENT_KINDS.includes(a.kind)) return "";
     const lbl = (ACT_KINDS[a.kind]?.label || "item").toLowerCase();
+    const fem = a.kind === "audiencia";
     return `<div class="mt-5 border-t border-slate-200 pt-4" id="kids-section">
-      <h4 class="text-sm font-semibold text-brand-navy mb-2">Tarefas deste ${esc(lbl)}</h4>
+      <h4 class="text-sm font-semibold text-brand-navy mb-2">Tarefas ${fem ? "desta" : "deste"} ${esc(lbl)}</h4>
       <div id="kids-list">${kidsListHtml(m)}</div>
-      <button type="button" data-proc="kid-add" class="mt-3 text-sm underline text-brand-navy">+ Tarefa para este ${esc(lbl)}</button>
+      <button type="button" data-proc="kid-add" class="mt-3 text-sm underline text-brand-navy">+ Tarefa para ${fem ? "esta" : "este"} ${esc(lbl)}</button>
     </div>`;
   }
 
