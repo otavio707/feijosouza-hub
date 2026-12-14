@@ -213,13 +213,21 @@
     const executed = sum(exps.filter((e) => e.counted), (e) => e.executed);
     const taxPlanned = row?.tax_planned_override != null ? Number(row.tax_planned_override) : r2(billed * rate);
     const taxEst = row?.tax_received_override != null ? Number(row.tax_received_override) : r2(received * rate);
-    const taxPaid = row?.tax_paid != null ? Number(row.tax_paid) : null;
+    // Despesas do tipo "Imposto" valem como imposto realmente pago do mês (se o campo manual
+    // "Imposto realmente pago" estiver vazio). Elas ficam nos totais de despesas, mas o lucro
+    // desconta o imposto uma vez só.
+    const taxExps = exps.filter((e) => e.counted && String(catById(e.category_id)?.name || "").trim().toLowerCase() === "imposto");
+    const taxExpPlanned = sum(taxExps, (e) => e.planned);
+    const taxExpExecuted = sum(taxExps, (e) => e.executed);
+    const taxPaidField = row?.tax_paid != null ? Number(row.tax_paid) : null;
+    const taxFromExpenses = taxPaidField == null && taxExpExecuted !== 0;
+    const taxPaid = taxPaidField != null ? taxPaidField : taxFromExpenses ? r2(taxExpExecuted) : null;
     const taxUsed = taxPaid != null ? taxPaid : taxEst;
-    const profitPlanned = r2(billed - taxPlanned - planned);
-    const profit = r2(received - taxUsed - executed);
+    const profitPlanned = r2(billed - taxPlanned - (planned - taxExpPlanned));
+    const profit = r2(received - taxUsed - (executed - taxExpExecuted));
     const distributed = sum(fin.dists.filter((d) => monthOf(d.month) === m), (d) => d.amount);
     return {
-      m, revs, exps, row, billed, received, planned, executed, taxPlanned, taxEst, taxPaid, taxUsed,
+      m, revs, exps, row, billed, received, planned, executed, taxPlanned, taxEst, taxPaid, taxUsed, taxFromExpenses,
       taxIsEstimate: taxPaid == null, profitPlanned, profit, distributed,
       goal: row?.revenue_goal != null ? Number(row.revenue_goal) : null,
       hasData: revs.length > 0 || exps.length > 0 || row != null,
@@ -396,7 +404,7 @@
       ${card("Faturado", money(c.billed), `Imposto previsto ${money(c.taxPlanned)}`)}
       ${card("Recebido", money(c.received), c.billed ? `${pctFmt(c.received / c.billed)} do faturado` : "")}
       ${card("Meta de receita do mês", c.goal != null ? money(c.goal) : "—", missing != null ? (missing > 0 ? `Faltam ${money(missing)}` : `Meta superada em ${money(-missing)}`) : "Defina em “Ajustar o mês”")}
-      ${card(taxLabel, money(c.taxUsed), c.taxIsEstimate ? `${pctFmt(Number(fin.settings.tax_rate))} do recebido` : `Estimado: ${money(c.taxEst)}`)}
+      ${card(taxLabel, money(c.taxUsed), c.taxIsEstimate ? `${pctFmt(Number(fin.settings.tax_rate))} do recebido` : c.taxFromExpenses ? `Despesas do tipo Imposto · estimado: ${money(c.taxEst)}` : `Estimado: ${money(c.taxEst)}`)}
       ${card("Despesas planejadas", money(c.planned))}
       ${card("Despesas executadas", money(c.executed), c.planned ? `${money(r2(c.executed - c.planned))} vs planejado` : "")}
       ${card("Lucro projetado", money(c.profitPlanned), "faturado − imposto − planejado", signCls(c.profitPlanned))}
@@ -815,7 +823,7 @@
           ${fld("Meta de receita do mês (R$)", moneyInput("f-goal", r.revenue_goal))}
           ${fld("Imposto previsto (sobre o faturado), se for diferente do cálculo (R$)", moneyInput("f-taxplan", r.tax_planned_override))}
           ${fld("Imposto estimado (sobre o recebido), se for diferente do cálculo (R$)", moneyInput("f-taxrec", r.tax_received_override))}
-          ${fld("Imposto realmente pago (R$)", moneyInput("f-taxpaid", r.tax_paid))}
+          ${fld("Imposto realmente pago (R$) — se ficar vazio, vale a soma das despesas do tipo Imposto", moneyInput("f-taxpaid", r.tax_paid))}
           ${fld("Imposto pago em (opcional)", dateInput("f-taxpaidon", r.tax_paid_on))}
           </div>${fld("Observação do mês (opcional)", textArea("f-note", r.note), "mt-3")}`;
         break;
