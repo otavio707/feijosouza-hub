@@ -1897,7 +1897,7 @@ insert into public.fin_categories (name, sort_order) values
 on conflict (name) do nothing;
 
 insert into public.fin_settings (key, value) values
-  ('tax_rate', '0.12'::jsonb),
+  ('tax_rate', '0.13'::jsonb),
   ('partner_share', '0.5'::jsonb),
   ('partners', '["Otávio", "Feijó"]'::jsonb)
 on conflict (key) do nothing;
@@ -3082,3 +3082,211 @@ update public.process_activities a
    and a.executor_id is not null
    and a.responsible_id is distinct from a.executor_id
    and a.following_id is null;
+
+-- ============================================================================
+-- 62. Publicações (DJEN): tabelas, regras e proteção
+-- A função de borda "publications-sync" busca no DJEN (consulta pública do CNJ) as
+-- intimações em nome das OABs de pub_lawyers, às 8h e às 17h (Brasília), e grava em publications.
+-- Só estrutura aqui: nenhuma publicação, número de processo, OAB ou nome fica neste arquivo público.
+-- A equipe vê e trata; só a função (service_role) cria publicações.
+-- ============================================================================
+create table if not exists public.pub_lawyers (
+  id bigint generated always as identity primary key,
+  name text not null,
+  oab_number text not null,
+  oab_uf text not null,
+  active boolean not null default true,
+  last_run_at timestamptz,
+  last_ok_at timestamptz,
+  created_at timestamptz not null default now(),
+  constraint pub_lawyers_name_chk check (char_length(name) between 1 and 200),
+  constraint pub_lawyers_oab_chk check (oab_number ~ '^[0-9]{1,10}$' and oab_uf ~ '^[A-Z]{2}$'),
+  constraint pub_lawyers_oab_uidx unique (oab_number, oab_uf)
+);
+
+create table if not exists public.publications (
+  id bigint generated always as identity primary key,
+  djen_id bigint not null,
+  process_number text not null,
+  court text,
+  organ text,
+  available_on date not null,
+  comm_type text,
+  doc_type text,
+  class_name text,
+  body text,
+  link text,
+  process_id bigint references public.processes (id) on delete set null,
+  status text not null default 'nao_tratada',
+  treated_by uuid,
+  treated_at timestamptz,
+  note text,
+  discard_reason text,
+  activity_id bigint references public.process_activities (id) on delete set null,
+  first_seen_at timestamptz not null default now(),
+  constraint publications_djen_uidx unique (djen_id),
+  constraint publications_number_chk check (process_number ~ '^[0-9]{10,25}$'),
+  constraint publications_status_chk check (status in ('nao_tratada', 'tratada', 'descartada')),
+  constraint publications_note_chk check (note is null or char_length(note) <= 2000),
+  constraint publications_reason_chk check (discard_reason is null or char_length(discard_reason) <= 500)
+);
+create index if not exists publications_status_idx on public.publications (status, available_on desc);
+create index if not exists publications_process_idx on public.publications (process_id);
+create index if not exists publications_number_idx on public.publications (process_number);
+
+create table if not exists public.publication_lawyers (
+  publication_id bigint not null references public.publications (id) on delete cascade,
+  lawyer_id bigint not null references public.pub_lawyers (id) on delete cascade,
+  constraint publication_lawyers_pkey primary key (publication_id, lawyer_id)
+);
+
+create table if not exists public.pub_runs (
+  id bigint generated always as identity primary key,
+  started_at timestamptz not null default now(),
+  finished_at timestamptz,
+  lawyer_id bigint references public.pub_lawyers (id) on delete set null,
+  window_start date,
+  window_end date,
+  fetched integer not null default 0,
+  new_count integer not null default 0,
+  ok boolean,
+  error text
+);
+create index if not exists pub_runs_started_idx on public.pub_runs (started_at desc);
+
+create table if not exists public.pub_settings (
+  id smallint primary key default 1,
+  alert_after_hours integer not null default 24,
+  silence_business_days integer not null default 3,
+  extra_alert_emails text[] not null default '{}',
+  last_error_alert_at timestamptz,
+  last_silence_alert_at timestamptz,
+  constraint pub_settings_one check (id = 1)
+);
+insert into public.pub_settings (id) values (1) on conflict (id) do nothing;
+
+-- Liga a publicação ao processo cadastrado (CNJ só com os 20 dígitos).
+create or replace function public.publications_link_process()
+returns trigger language plpgsql security definer set search_path = public as $fn$
+begin
+  if new.process_id is null then
+    select p.id into new.process_id
+      from public.processes p
+     where regexp_replace(coalesce(p.cnj_number, ''), '\D', '', 'g') = new.process_number
+     order by p.id
+     limit 1;
+  end if;
+  return new;
+end
+$fn$;
+drop trigger if exists trg_publications_link on public.publications;
+create trigger trg_publications_link before insert on public.publications
+  for each row execute function public.publications_link_process();
+
+-- Quando um processo é cadastrado (ou ganha CNJ), liga as publicações que já estavam esperando.
+create or replace function public.processes_link_publications()
+returns trigger language plpgsql security definer set search_path = public as $fn$
+declare v_num text;
+begin
+  v_num := regexp_replace(coalesce(new.cnj_number, ''), '\D', '', 'g');
+  if v_num <> '' then
+    perform set_config('pub.relink', '1', true);
+    update public.publications set process_id = new.id where process_id is null and process_number = v_num;
+    perform set_config('pub.relink', '0', true);
+  end if;
+  return new;
+end
+$fn$;
+drop trigger if exists trg_processes_link_publications on public.processes;
+create trigger trg_processes_link_publications after insert or update of cnj_number on public.processes
+  for each row execute function public.processes_link_publications();
+
+-- A equipe só muda status, observação, motivo e atividade; quem tratou e quando são carimbados aqui.
+create or replace function public.publications_guard()
+returns trigger language plpgsql security definer set search_path = public as $fn$
+begin
+  if current_setting('pub.relink', true) = '1' then return new; end if;
+  if tg_op = 'UPDATE' and auth.uid() is not null then
+    if (to_jsonb(new) - 'status' - 'treated_by' - 'treated_at' - 'note' - 'discard_reason' - 'activity_id')
+       is distinct from
+       (to_jsonb(old) - 'status' - 'treated_by' - 'treated_at' - 'note' - 'discard_reason' - 'activity_id') then
+      raise exception 'Só o status, a observação, o motivo do descarte e a atividade podem ser alterados.';
+    end if;
+    if new.status is distinct from old.status then
+      if new.status = 'nao_tratada' then
+        new.treated_by := null; new.treated_at := null;
+      else
+        new.treated_by := auth.uid(); new.treated_at := now();
+      end if;
+    else
+      new.treated_by := old.treated_by; new.treated_at := old.treated_at;
+    end if;
+  end if;
+  return new;
+end
+$fn$;
+drop trigger if exists trg_publications_guard on public.publications;
+create trigger trg_publications_guard before update on public.publications
+  for each row execute function public.publications_guard();
+
+-- Registro de auditoria enxuto (sem copiar o texto da publicação).
+create or replace function public.publications_audit()
+returns trigger language plpgsql security definer set search_path = public as $fn$
+begin
+  if new.status is distinct from old.status or new.activity_id is distinct from old.activity_id then
+    insert into public.proc_audit_log (table_name, row_id, action, old_data, new_data, changed_by)
+    values ('publications', new.id::text, 'UPDATE',
+            jsonb_build_object('status', old.status, 'activity_id', old.activity_id),
+            jsonb_build_object('status', new.status, 'activity_id', new.activity_id), auth.uid());
+  end if;
+  return new;
+end
+$fn$;
+drop trigger if exists trg_publications_audit on public.publications;
+create trigger trg_publications_audit after update on public.publications
+  for each row execute function public.publications_audit();
+
+revoke execute on function public.publications_link_process() from public, anon, authenticated;
+revoke execute on function public.processes_link_publications() from public, anon, authenticated;
+revoke execute on function public.publications_guard() from public, anon, authenticated;
+revoke execute on function public.publications_audit() from public, anon, authenticated;
+
+alter table public.pub_lawyers enable row level security;
+alter table public.publications enable row level security;
+alter table public.publication_lawyers enable row level security;
+alter table public.pub_runs enable row level security;
+alter table public.pub_settings enable row level security;
+
+drop policy if exists team_select on public.pub_lawyers;
+create policy team_select on public.pub_lawyers for select to authenticated using (true);
+drop policy if exists admin_write on public.pub_lawyers;
+create policy admin_write on public.pub_lawyers for all to authenticated
+  using (exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_admin))
+  with check (exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_admin));
+
+drop policy if exists team_select on public.publications;
+create policy team_select on public.publications for select to authenticated using (true);
+drop policy if exists team_update on public.publications;
+create policy team_update on public.publications for update to authenticated using (true) with check (true);
+
+drop policy if exists team_select on public.publication_lawyers;
+create policy team_select on public.publication_lawyers for select to authenticated using (true);
+
+drop policy if exists team_select on public.pub_runs;
+create policy team_select on public.pub_runs for select to authenticated using (true);
+
+drop policy if exists team_select on public.pub_settings;
+create policy team_select on public.pub_settings for select to authenticated using (true);
+drop policy if exists admin_update on public.pub_settings;
+create policy admin_update on public.pub_settings for update to authenticated
+  using (exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_admin))
+  with check (exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_admin));
+
+grant select, insert, update, delete on table public.pub_lawyers to authenticated;
+grant select, update on table public.publications to authenticated;
+grant select on table public.publication_lawyers, public.pub_runs to authenticated;
+grant select, update on table public.pub_settings to authenticated;
+grant all on table public.pub_lawyers, public.publications, public.publication_lawyers,
+  public.pub_runs, public.pub_settings to service_role;
+revoke all on table public.pub_lawyers, public.publications, public.publication_lawyers,
+  public.pub_runs, public.pub_settings from anon;
