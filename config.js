@@ -5,8 +5,8 @@
 // RLS definidas em sql/schema.sql.
 // ============================================================================
 window.HUB_CONFIG = {
-  SUPABASE_URL: "https://xxielcplccjklkmyqbxx.supabase.co",
-  SUPABASE_ANON_KEY: "sb_publishable_6p2HJDSAomaTc-BTc_SaiQ_JSIhgkhn",
+  SUPABASE_URL: "https://aofhagoifcnxkqkjakhj.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_6vFWjdHlx-4oXe-oeb4wmg_qB_Js5Cd",
   OFFICE_NAME: "Feijó Souza",
   OFFICE_DOMAIN: "feijosouza.com.br",
 };
