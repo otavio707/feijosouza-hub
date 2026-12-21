@@ -382,3 +382,31 @@ body.rp-open > *:not(#rel-print) { display: none !important; }
 .fin-cards { display: grid; gap: 0.75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (min-width: 640px) { .fin-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (min-width: 1024px) { .fin-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+
+/* ---- Publicações (DJEN) ---- */
+.pub-bar { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; margin-bottom:.75rem; }
+.pub-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:.5rem; margin-bottom:.75rem; }
+.pub-filters label { display:block; font-size:.7rem; color:#9498A5; margin-bottom:.15rem; }
+.pub-row { border:1px solid #E7EBF0; border-radius:.75rem; background:#fff; padding:.75rem .9rem; margin-bottom:.5rem; }
+.pub-row.is-open { border-color:#CBD3DC; }
+.pub-head { display:flex; flex-wrap:wrap; gap:.4rem .6rem; align-items:center; font-size:.78rem; color:#51606F; }
+.pub-court { font-weight:600; color:#222E40; }
+.pub-cnj { color:#222E40; text-decoration:underline; text-decoration-style:dotted; cursor:copy; background:none; border:0; padding:0; font:inherit; }
+.pub-title { margin:.3rem 0 .1rem; font-size:.9rem; font-weight:600; color:#222E40; }
+.pub-sub { font-size:.78rem; color:#51606F; }
+.pub-snip { margin-top:.35rem; font-size:.82rem; color:#51606F; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.pub-full { margin-top:.5rem; font-size:.83rem; color:#222E40; white-space:pre-wrap; word-break:break-word; background:#F8FAFC; border:1px solid #E7EBF0; border-radius:.5rem; padding:.6rem .75rem; max-height:28rem; overflow:auto; }
+.pub-chip { display:inline-block; font-size:.7rem; border-radius:999px; padding:.05rem .5rem; background:#F2F5F8; color:#51606F; }
+.pub-chip.is-warn { background:#FEF3C7; color:#92400E; }
+.pub-chip.is-ok { background:#DCFCE7; color:#166534; }
+.pub-chip.is-mute { background:#F1F5F9; color:#64748B; }
+.pub-actions { margin-top:.5rem; display:flex; flex-wrap:wrap; gap:.75rem; font-size:.78rem; }
+.pub-actions a, .pub-actions button { color:#222E40; text-decoration:underline; background:none; border:0; padding:0; font:inherit; cursor:pointer; }
+.pub-tab { padding:.375rem .75rem; font-size:.875rem; border-radius:999px; white-space:nowrap; color:#51606F; background:none; border:0; cursor:pointer; }
+.pub-tab:hover { background:#F1F5F9; }
+.pub-tab.is-on { background:#222E40; color:#fff; }
+.pub-tab small { margin-left:.3rem; font-size:.68rem; border-radius:999px; padding:0 .4rem; background:rgba(148,152,165,.25); }
+.pub-tab.is-on small { background:rgba(255,255,255,.2); }
+.pub-hub-item { display:none; }
+@media (max-width:767px) { .pub-hub-item { display:block; } }
+#pub-badge { margin-left:.35rem; }

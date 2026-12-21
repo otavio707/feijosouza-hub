@@ -257,6 +257,7 @@
     if (acts.error) throw acts.error;
     if (sheets.error) throw sheets.error;
     st.detail = { process: p.data, parties: parties.data || [], history: history.data || [], activities: acts.data || [], timesheets: sheets.data || [] };
+    st.detail.pubOpen = window.pubProcessOpenCount ? await window.pubProcessOpenCount(p.data) : 0;
   }
 
   // --------------------------------------------------------------------------
@@ -925,11 +926,12 @@
           <button type="button" data-proc="edit" class="text-sm underline text-brand-navy">Editar</button>
         </div>
       </div>
-      <div class="flex gap-2 mb-4 overflow-x-auto">${tabBtn("resumo", "Resumo")}${tabBtn("atividades", "Atividades", open.length || "")}${tabBtn("historico", "Histórico", d.history.length || "")}${tabBtn("timesheet", "Timesheet", totalMin ? fmtMin(totalMin) : "")}</div>`;
+      <div class="flex gap-2 mb-4 overflow-x-auto">${tabBtn("resumo", "Resumo")}${tabBtn("atividades", "Atividades", open.length || "")}${tabBtn("historico", "Histórico", d.history.length || "")}${tabBtn("timesheet", "Timesheet", totalMin ? fmtMin(totalMin) : "")}${window.pubProcessShell ? tabBtn("publicacoes", "Publicações", d.pubOpen || "") : ""}</div>`;
     let body;
     if (st.tab === "atividades") body = activitiesHtml(d);
     else if (st.tab === "historico") body = historyHtml(d);
     else if (st.tab === "timesheet") body = timesheetHtml(d);
+    else if (st.tab === "publicacoes" && window.pubProcessShell) { body = window.pubProcessShell(p); setTimeout(() => window.pubProcessLoad && window.pubProcessLoad(p), 0); }
     else body = summaryHtml(d);
     return header + body;
   }

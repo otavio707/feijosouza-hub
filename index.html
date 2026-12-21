@@ -19,7 +19,7 @@
      https://www.npmjs.com/package/@supabase/supabase-js antes de trocar o
      número abaixo. -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.116.0" integrity="sha384-JBR+x8blGwjDRO63aHCGiZMD4VNiTR4ZUGA+N6ZKLf3zNt1fK8IBpcgPaMrxqWBp" crossorigin="anonymous"></script>
-<link rel="stylesheet" href="style.css?v=p5" />
+<link rel="stylesheet" href="style.css?v=p6" />
 <link rel="stylesheet" href="tailwind.css?v=p1" />
 <meta name="robots" content="noindex, nofollow" />
 </head>
@@ -67,11 +67,13 @@
         <button type="button" data-goto="kanban" data-nav="kanban" class="nav-item">Kanban</button>
         <button type="button" data-goto="timesheet" data-nav="timesheet" class="nav-item">Timesheet</button>
         <button type="button" data-goto="processos" data-nav="processos" class="nav-item">Processos e casos</button>
+        <button type="button" data-goto="publicacoes" data-nav="publicacoes" class="nav-item">Publicações<span id="pub-badge" class="nav-badge hidden"></span></button>
         <button type="button" data-goto="relatorios" data-nav="relatorios" class="nav-item">Relatórios</button>
         <span class="flex-1"></span>
         <div class="relative">
           <button type="button" id="nav-office-btn" data-nav="office" class="nav-item" aria-haspopup="true" aria-expanded="false">Hub <span aria-hidden="true">▾</span></button>
           <div id="nav-office-menu" class="nav-menu hidden" role="menu">
+            <button type="button" role="menuitem" data-goto="publicacoes" class="nav-menu-item pub-hub-item">Publicações<span id="pub-badge-hub" class="nav-badge hidden" style="margin-left:.35rem"></span><small>Diários de Justiça (DJEN)</small></button>
             <button type="button" role="menuitem" data-goto="homeoffice" class="nav-menu-item">Home office<small>Marque seus dias e veja a escala</small></button>
             <button type="button" role="menuitem" data-goto="equipe" class="nav-menu-item">Calendário da equipe<small>Quem está fora ou no escritório</small></button>
             <button type="button" role="menuitem" data-goto="ferias" class="nav-menu-item">Férias<small>Cadastre e acompanhe</small></button>
@@ -569,6 +571,12 @@
         <div id="ts-root"></div>
       </section>
 
+      <!-- PAINEL: PUBLICAÇÕES (Diário de Justiça Eletrônico Nacional) -->
+      <section id="panel-publicacoes" class="tab-panel hidden">
+        <h2 class="font-heading text-lg font-semibold mb-4 text-brand-navy">Publicações</h2>
+        <div id="pub-root"></div>
+      </section>
+
       <!-- PAINEL: RELATÓRIOS (horas e produtividade) -->
       <section id="panel-relatorios" class="tab-panel hidden">
         <h2 class="font-heading text-lg font-semibold mb-4 text-brand-navy">Relatórios</h2>
@@ -731,10 +739,11 @@
   </div>
 
   <script src="config.js?v=sp1"></script>
-  <script src="app.js?v=p6"></script>
+  <script src="app.js?v=p7"></script>
   <script src="comercial.js?v=p1"></script>
   <script src="financeiro.js?v=p8"></script>
-  <script src="processos.js?v=p29"></script>
+  <script src="processos.js?v=p30"></script>
   <script src="relatorios.js?v=p1"></script>
+  <script src="publicacoes.js?v=p5"></script>
 </body>
 </html>
