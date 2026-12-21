@@ -209,6 +209,7 @@
   // ---- contador no menu -------------------------------------------------------
   async function refreshBadge() {
     try {
+      if (!$("pub-badge") && !$("pub-badge-hub")) return; // o contador no menu foi retirado
       if (typeof currentUser === "undefined" || !currentUser) return;
       await ensureLawyers();
       const [t, o, f] = await Promise.all([countView("todos"), countView("or"), countView("fel")]);
