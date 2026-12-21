@@ -16,7 +16,7 @@
   const norm = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
   const STATUS = { nao_tratada: "Não tratadas", tratada: "Tratadas", descartada: "Descartadas" };
-  const STATUS_ONE = { nao_tratada: "Não tratada", tratada: "Tratada", descartada: "Descartada" };
+  const STATUS_ONE = { nao_tratada: "Não tratada", tratada: "Tratada", descartada: "Descartada", historico: "Histórico do processo" };
 
   const st = {
     tab: "nao_tratada",
@@ -120,10 +120,10 @@
 
   // ---- consulta ---------------------------------------------------------------
   const COLS =
-    "id,djen_id,process_number,court,organ,available_on,comm_type,doc_type,class_name,body,link,process_id,status,note,discard_reason," +
+    "id,djen_id,process_number,court,organ,available_on,comm_type,doc_type,class_name,body,link,process_id,status,note,discard_reason,treated_by,treated_at,activity_id," +
     "processes(id,title,client_name,cnj_number),lawyers:publication_lawyers!inner(lawyer_id),all_lawyers:publication_lawyers(lawyer_id)";
   const COLS_NOLAW =
-    "id,djen_id,process_number,court,organ,available_on,comm_type,doc_type,class_name,body,link,process_id,status,note,discard_reason," +
+    "id,djen_id,process_number,court,organ,available_on,comm_type,doc_type,class_name,body,link,process_id,status,note,discard_reason,treated_by,treated_at,activity_id," +
     "processes(id,title,client_name,cnj_number),all_lawyers:publication_lawyers(lawyer_id)";
 
   function applyFilters(q, status) {
@@ -242,6 +242,12 @@
       .join(" ");
   }
 
+  function whoWhen(r) {
+    let who = "";
+    try { who = (window.pubPersonName && r.treated_by && window.pubPersonName(r.treated_by)) || ""; } catch (e) { /* sem nome */ }
+    return `${who ? "por " + esc(who) + " " : ""}${r.treated_at ? "em " + esc(fmtDateTime(r.treated_at)) : ""}`.trim();
+  }
+
   function rowHtml(r, inProc) {
     const open = st.open.has(r.id);
     const p = r.processes;
@@ -251,6 +257,16 @@
       ? `<p class="pub-title">${esc(p.title)}</p><p class="pub-sub">Cliente: ${esc(p.client_name || "—")}</p>`
       : `<p class="pub-sub" style="margin-top:.3rem"><span class="pub-chip is-warn">Processo não cadastrado no Nemo</span></p>`;
     const body = st.bodies.get(r.id) ?? r.body;
+    const hasProc = !!(r.process_id || p);
+    const act = (k, label) => `<button type="button" data-pub-act="${k}" data-pub-id="${r.id}">${label}</button>`;
+    let acts = "";
+    if (r.status === "nao_tratada") {
+      acts += act("tratar", "Tratar") + act("descartar", "Descartar");
+      if (!hasProc) acts += act("cadastrar", "Cadastrar processo");
+    } else if (r.status !== "historico") {
+      acts += act("desfazer", "Desfazer");
+      if (r.status === "tratada" && r.activity_id) acts += act("ver-ativ", "Ver atividade criada");
+    }
     return `
       <article class="pub-row${open ? " is-open" : ""}" data-pub-id="${r.id}">
         <div class="pub-head">
@@ -264,12 +280,12 @@
         ${link}
         <p class="pub-sub">${esc([r.organ, r.class_name].filter(Boolean).join(" · "))}</p>
         ${open ? `<div class="pub-full">${esc(htmlToText(body) || "(sem texto)")}</div>` : `<p class="pub-snip">${esc(snippet(r.body))}</p>`}
-        ${r.status === "descartada" && r.discard_reason ? `<p class="pub-sub" style="margin-top:.35rem">Motivo: ${esc(r.discard_reason)}</p>` : ""}
-        ${r.status === "tratada" && r.note ? `<p class="pub-sub" style="margin-top:.35rem">Observação: ${esc(r.note)}</p>` : ""}
+        ${r.status !== "nao_tratada" && r.status !== "historico" ? `<p class="pub-sub" style="margin-top:.35rem">${STATUS_ONE[r.status]} ${whoWhen(r)}${r.status === "descartada" && r.discard_reason ? ` · Motivo: ${esc(r.discard_reason)}` : ""}${r.status === "tratada" && r.note ? ` · Observação: ${esc(r.note)}` : ""}</p>` : ""}
         <div class="pub-actions">
           <button type="button" data-pub-toggle="${r.id}">${open ? "Recolher texto" : "Ver texto completo"}</button>
           ${p && !inProc ? `<button type="button" data-pub-open-proc="${p.id}">Abrir processo no Nemo</button>` : ""}
           ${r.link ? `<a href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">Abrir no DJEN</a>` : ""}
+          ${acts}
         </div>
       </article>`;
   }
@@ -344,12 +360,140 @@
     }
   }
 
+  // ---- ações: tratar, descartar, desfazer, cadastrar processo ------------------
+  const WAYS = [
+    ["atividade", "Criar atividade", "Abre uma tarefa na caixa Contencioso, com a publicação no texto. A controladora designa quem faz."],
+    ["historico", "Só registrar no histórico", "Grava uma linha no histórico do processo com o resumo da publicação."],
+    ["marcar", "Só marcar como tratada", "Apenas muda a situação. Use a observação para dizer o que foi feito."],
+  ];
+  const REASONS = ["Não é do escritório", "Duplicada", "Sem providência", "Outro"];
+
+  function pubSummary(r) {
+    return `${r.court || "—"} · ${fmtDate(r.available_on)} · ${fmtCnj(r.process_number)}`;
+  }
+  function openDialog(html) {
+    const ov = document.createElement("div");
+    ov.className = "fixed inset-0 bg-black/40 flex items-start justify-center p-4";
+    ov.style.zIndex = "70";
+    ov.innerHTML = `<div class="card w-full max-w-md mt-16" role="dialog" aria-modal="true">${html}</div>`;
+    const close = () => ov.remove();
+    ov.addEventListener("click", (e) => { if (e.target === ov) close(); });
+    document.body.appendChild(ov);
+    return { ov, close, $: (sel) => ov.querySelector(sel) };
+  }
+  const setErr = (d, msg) => { const e = d.$("#pub-err"); if (e) { e.textContent = msg || ""; e.classList.toggle("hidden", !msg); } };
+
+  async function markTreated(row, note, activityId) {
+    const patch = { status: "tratada", note: note || null };
+    if (activityId) patch.activity_id = activityId;
+    const r = await sb.from("publications").update(patch).eq("id", row.id).select("id").single();
+    if (r.error) throw r.error;
+  }
+
+  function publicationNotes(r) {
+    const txt = htmlToText(st.bodies.get(r.id) ?? r.body).slice(0, 4000);
+    return [`Publicação do DJEN de ${fmtDate(r.available_on)} (${r.court || "—"}${r.comm_type ? ", " + r.comm_type : ""})`, r.organ ? `Órgão: ${r.organ}` : "", r.class_name ? `Classe: ${r.class_name}` : "", r.link ? `Link: ${r.link}` : "", "", txt].filter((x, i) => x || i === 4).join("\n");
+  }
+
+  async function doWay(way, row, note, refresh, dlg) {
+    const procId = row.process_id || (row.processes && row.processes.id) || null;
+    if (way === "marcar") {
+      await markTreated(row, note);
+      dlg.close(); flash("Publicação marcada como tratada."); await refresh();
+    } else if (way === "historico") {
+      const body = `Publicação no DJEN (${row.court || "—"}${row.comm_type ? ", " + row.comm_type : ""}): ${snippet(st.bodies.get(row.id) ?? row.body).slice(0, 700)}${note ? " | Obs.: " + note : ""}`;
+      const ins = await sb.from("process_history").insert({ process_id: procId, occurred_on: row.available_on, kind: "publicacao", body });
+      if (ins.error) throw ins.error;
+      await markTreated(row, note);
+      dlg.close(); flash("Registrado no histórico e marcado como tratada."); await refresh();
+    } else {
+      dlg.close();
+      if (!window.pubOpenActivityForm) throw new Error("A janela de atividade não está disponível.");
+      const title = `Publicação DJEN${row.comm_type ? " (" + row.comm_type + ")" : ""}: ${oneLine(row.organ || row.court || "")}`.slice(0, 140);
+      await window.pubOpenActivityForm({
+        processId: procId,
+        procTitle: (row.processes && row.processes.title) || "",
+        prefill: { kind: "tarefa", title, notes: publicationNotes(row), responsible_id: null, responsible_label: "contencioso" },
+        onSaved: async (activityId) => { await markTreated(row, note, activityId); flash("Atividade salva e publicação marcada como tratada."); await refresh(); },
+      });
+    }
+  }
+
+  function openTratar(row, refresh) {
+    const hasProc = !!(row.process_id || row.processes);
+    const dlg = openDialog(`
+      <h3 class="font-heading text-base font-semibold text-brand-navy mb-1">Tratar publicação</h3>
+      <p class="text-xs text-brand-slate mb-3">${esc(pubSummary(row))}</p>
+      <div class="space-y-2">
+        ${WAYS.map(([k, t, d]) => {
+          const off = !hasProc && k !== "marcar";
+          return `<label class="flex items-start gap-2 text-sm${off ? " opacity-50" : ""}"><input type="radio" name="pub-way" value="${k}" ${k === (hasProc ? "atividade" : "marcar") ? "checked" : ""} ${off ? "disabled" : ""} style="margin-top:.25rem" /><span><b>${t}</b><br><span class="text-xs text-brand-slate">${off ? "Cadastre o processo no Nemo primeiro." : d}</span></span></label>`;
+        }).join("")}
+      </div>
+      <label class="text-xs text-brand-slate block mt-3">Observação (opcional)<textarea id="pub-note" class="${INPUT} mt-1" rows="2" maxlength="2000"></textarea></label>
+      <p id="pub-err" class="mt-2 text-sm text-rose-700 hidden"></p>
+      <div class="mt-4 flex items-center gap-3"><button type="button" id="pub-ok" class="btn-primary">Continuar</button><button type="button" id="pub-no" class="text-sm text-brand-slate underline">Cancelar</button></div>`);
+    const way = () => (dlg.ov.querySelector('input[name="pub-way"]:checked') || {}).value;
+    const sync = () => { dlg.$("#pub-ok").textContent = way() === "atividade" ? "Continuar" : "Confirmar"; };
+    dlg.ov.addEventListener("change", sync); sync();
+    dlg.$("#pub-no").addEventListener("click", dlg.close);
+    dlg.$("#pub-ok").addEventListener("click", async () => {
+      const b = dlg.$("#pub-ok"); b.disabled = true; setErr(dlg, "");
+      try { await doWay(way(), row, dlg.$("#pub-note").value.trim(), refresh, dlg); }
+      catch (e) { console.error("Tratar publicação:", e); setErr(dlg, "Não foi possível concluir: " + (e.message || e)); b.disabled = false; }
+    });
+  }
+
+  function openDescartar(row, refresh) {
+    const dlg = openDialog(`
+      <h3 class="font-heading text-base font-semibold text-brand-navy mb-1">Descartar publicação</h3>
+      <p class="text-xs text-brand-slate mb-3">${esc(pubSummary(row))}</p>
+      <label class="text-xs text-brand-slate block">Motivo<select id="pub-reason" class="${INPUT} mt-1">${REASONS.map((x) => `<option>${esc(x)}</option>`).join("")}</select></label>
+      <label class="text-xs text-brand-slate block mt-3">Observação<textarea id="pub-note" class="${INPUT} mt-1" rows="2" maxlength="400"></textarea></label>
+      <p id="pub-err" class="mt-2 text-sm text-rose-700 hidden"></p>
+      <div class="mt-4 flex items-center gap-3"><button type="button" id="pub-ok" class="btn-primary">Descartar</button><button type="button" id="pub-no" class="text-sm text-brand-slate underline">Cancelar</button></div>`);
+    dlg.$("#pub-no").addEventListener("click", dlg.close);
+    dlg.$("#pub-ok").addEventListener("click", async () => {
+      const motivo = dlg.$("#pub-reason").value, obs = dlg.$("#pub-note").value.trim();
+      if (motivo === "Outro" && !obs) return setErr(dlg, "Explique o motivo na observação.");
+      const reason = (motivo === "Outro" ? obs : obs ? `${motivo}: ${obs}` : motivo).slice(0, 500);
+      const b = dlg.$("#pub-ok"); b.disabled = true; setErr(dlg, "");
+      try {
+        const r = await sb.from("publications").update({ status: "descartada", discard_reason: reason }).eq("id", row.id).select("id").single();
+        if (r.error) throw r.error;
+        dlg.close(); flash("Publicação descartada."); await refresh();
+      } catch (e) { console.error("Descartar publicação:", e); setErr(dlg, "Não foi possível descartar: " + (e.message || e)); b.disabled = false; }
+    });
+  }
+
+  async function desfazer(row, refresh) {
+    const r = await sb.from("publications").update({ status: "nao_tratada", note: null, discard_reason: null, activity_id: null }).eq("id", row.id).select("id").single();
+    if (r.error) { console.error("Desfazer:", r.error); return flash("Não foi possível desfazer."); }
+    flash("Voltou para Não tratadas."); await refresh();
+  }
+
+  // Trata o clique num botão de ação. rows: onde achar a publicação; refresh: recarrega a lista.
+  function handleAct(t, rows, refresh) {
+    const b = t.closest("[data-pub-act]");
+    if (!b) return false;
+    const row = rows.find((x) => x.id === Number(b.dataset.pubId));
+    if (!row) return true;
+    const k = b.dataset.pubAct;
+    if (k === "tratar") openTratar(row, refresh);
+    else if (k === "descartar") openDescartar(row, refresh);
+    else if (k === "desfazer") desfazer(row, refresh);
+    else if (k === "ver-ativ" && window.openActivityById) window.openActivityById(row.activity_id);
+    else if (k === "cadastrar" && window.pubNewProcess) window.pubNewProcess({ cnj_number: fmtCnj(row.process_number), court: row.court || "" });
+    return true;
+  }
+
   function readQ() { const q = $("pub-q"); if (q) st.f.q = q.value; }
 
   function onClick(e) {
     const t = e.target;
     const c = t.closest("[data-pub-copy]"); if (c) return void copyText(c.dataset.pubCopy);
     const tg = t.closest("[data-pub-toggle]"); if (tg) return void toggleOpen(Number(tg.dataset.pubToggle));
+    if (handleAct(t, st.rows, () => load(false))) return;
     const op = t.closest("[data-pub-open-proc]"); if (op) return void openProcessInNemo(Number(op.dataset.pubOpenProc));
     const vw = t.closest("[data-pub-view]");
     if (vw) { readQ(); st.view = vw.dataset.pubView; st.f.lawyer = ""; st.rows = []; return void load(false); }
@@ -385,12 +529,49 @@
     }
     st.open = new Set();
     paint();
+    try { if (window.pubEnsurePeople) await window.pubEnsurePeople(); } catch (e) { /* nomes ficam de fora */ }
     await loadFilterOptions();
     await load(false);
   };
 
   // ---- aba "Publicações" dentro do processo -----------------------------------
   // processos.js chama pubProcessShell(p) ao montar a ficha e pubProcessLoad(p) em seguida.
+  async function fetchForProcess(p, dg, btn) {
+    const msg = $("pub-fetch-msg");
+    btn.disabled = true;
+    if (msg) msg.textContent = "Buscando…";
+    try {
+      const start = new Date(Date.now() - 5000).toISOString();
+      const r = await sb.functions.invoke("publications-sync", { body: { action: "process", cnj: dg } });
+      if (r.error) throw r.error;
+      const d = r.data || {};
+      if (d.ok === false) throw new Error(d.error || "a busca não retornou");
+      const n = d.created ?? d.new_count ?? d.inserted ?? 0;
+      // As encontradas sem advogado ligado e com mais de 3 dias viram "Histórico": ficam só dentro do processo, fora da fila.
+      // As dos últimos 3 dias continuam na fila, porque a busca automática das 08h e das 17h as traria de qualquer jeito.
+      const flt = dg.length >= 15 ? `process_id.eq.${p.id},process_number.eq.${dg}` : `process_id.eq.${p.id}`;
+      const cut = new Date(); cut.setDate(cut.getDate() - 3);
+      const cutISO = cut.toISOString().slice(0, 10);
+      const fresh = await sb.from("publications").select("id,available_on,all_lawyers:publication_lawyers(lawyer_id)").eq("status", "nao_tratada").gte("first_seen_at", start).or(flt);
+      if (fresh.error) throw fresh.error;
+      const old = (fresh.data || []).filter((x) => x.available_on < cutISO && !(x.all_lawyers || []).length).map((x) => x.id);
+      let kept = 0;
+      if (old.length) {
+        const up = await sb.from("publications").update({ status: "historico" }).in("id", old).select("id");
+        if (up.error) throw up.error;
+        kept = (up.data || []).length;
+      }
+      const recent = (fresh.data || []).length - old.length;
+      flash(n ? `${n} publicação(ões) encontrada(s): ${kept} no histórico do processo e ${recent} recente(s) na fila.` : "Nenhuma publicação nova encontrada.");
+      await window.pubProcessLoad(p);
+      refreshBadge();
+    } catch (e) {
+      console.error("Buscar publicações do processo:", e);
+      if (msg) msg.textContent = "Não foi possível buscar agora. Tente de novo em instantes.";
+      btn.disabled = false;
+    }
+  }
+
   window.pubProcessShell = function (p) {
     injectStyle();
     return `<div id="pub-proc-box" data-pub-proc="${esc(p.id)}"><p class="text-sm text-brand-slate">Carregando…</p></div>`;
@@ -407,16 +588,25 @@
       const rows = r.data || [];
       const cur = $("pub-proc-box");
       if (!cur || String(cur.dataset.pubProc) !== String(p.id)) return;
+      const SHOW_FETCH = false; // botão de busca escondido por ora (decisão do escritório)
+      const fetchBar = SHOW_FETCH && dg.length >= 15 ? `<div style="margin-bottom:.6rem"><button type="button" class="btn-primary" data-pub-fetch>Buscar publicações deste processo no DJEN</button> <span id="pub-fetch-msg" class="text-xs text-brand-slate"></span></div>` : "";
+      const bindFetch = () => {
+        const fb = cur.querySelector("[data-pub-fetch]");
+        if (fb) fb.onclick = () => fetchForProcess(p, dg, fb);
+      };
       if (!rows.length) {
-        cur.innerHTML = `<p class="text-sm text-brand-slate">Nenhuma publicação deste processo foi encontrada até agora nos Diários de Justiça.</p>`;
+        cur.innerHTML = `${fetchBar}<p class="text-sm text-brand-slate">Nenhuma publicação deste processo foi encontrada até agora nos Diários de Justiça.</p>`;
+        bindFetch();
         return;
       }
       // reaproveita a mesma lista e os mesmos cliques da tela principal
       rows.forEach((x) => { if (!x.processes) x.processes = null; });
-      cur.innerHTML = `<div id="pub-proc-list">${rows.map((x) => rowHtml(x, true)).join("")}</div>`;
+      cur.innerHTML = `${fetchBar}<div id="pub-proc-list">${rows.map((x) => rowHtml(x, true)).join("")}</div>`;
+      bindFetch();
       const list = $("pub-proc-list");
       list.onclick = (e) => {
         const t = e.target;
+        if (handleAct(t, rows, () => window.pubProcessLoad(p))) return;
         const c = t.closest("[data-pub-copy]"); if (c) return void copyText(c.dataset.pubCopy);
         const tg = t.closest("[data-pub-toggle]");
         if (tg) {

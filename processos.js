@@ -1136,9 +1136,10 @@
   function openActFormNow(id, kind, ctx) {
     const where = ctx?.ctx || "detail";
     const pid = ctx && "processId" in ctx ? ctx.processId : st.openId;
-    const extra = { after: ctx?.after || null, procTitle: ctx?.procTitle || "", backTo: ctx?.backTo || null, parentId: ctx?.parentId || null, parentTitle: ctx?.parentTitle || "", parentBack: ctx?.parentBack || null };
+    const extra = { after: ctx?.after || null, procTitle: ctx?.procTitle || "", backTo: ctx?.backTo || null, parentId: ctx?.parentId || null, parentTitle: ctx?.parentTitle || "", parentBack: ctx?.parentBack || null, onSaved: ctx?.onSaved || null };
     if (id == null) {
       st.amodal = { id: null, ctx: where, process_id: pid, ...extra, draft: { kind: kind || "tarefa", title: "", due_date: ctx?.date || todayISO(), due_time: "", end_time: "", end_date: "", priority: "", alert_days: 0, location: "", status: "a_fazer", responsible_id: currentUser?.id || null, reviewer_id: null, series_id: null, participants: [], notes: "", kanban_column_id: ctx?.kbColumn || kbDefaultCol() }, error: null };
+      if (ctx?.prefill) Object.assign(st.amodal.draft, ctx.prefill);
     } else {
       let a = ctx?.act || st.detail?.activities.find((x) => x.id === id);
       if (!a) return;
@@ -2071,6 +2072,7 @@
       }
       notifyDelegation(savedId, row, prev);
       handoffAfterSave(savedId, row, prev);
+      if (m.onSaved && m.id == null) { try { await m.onSaved(savedId); } catch (e) { console.warn("Depois de salvar:", e); } }
       if (row.status === "concluida" && !wasDone) await logCompletion(row, m.process_id);
       st.amodal = null;
       renderActModal();
@@ -2683,6 +2685,21 @@
   }
 
   window.renderProcesses = renderProcesses;
+  // ---- ganchos usados pela aba Publicações (publicacoes.js) ----
+  window.pubEnsurePeople = () => ensurePeople();
+  window.pubPersonName = (id) => personName(id);
+  // Abre a janela de nova tarefa já preenchida; onSaved(id) roda depois que a atividade é salva.
+  window.pubOpenActivityForm = async (o) => {
+    try { await ensurePeople(); } catch (e) { /* segue sem a lista de pessoas */ }
+    openActForm(null, "tarefa", { ctx: "agenda", processId: o.processId, procTitle: o.procTitle || "", prefill: o.prefill || null, onSaved: o.onSaved || null, after: async () => { flash("Atividade salva."); }, backTo: null });
+  };
+  // Abre o cadastro de processo com o número já preenchido.
+  window.pubNewProcess = async (prefill) => {
+    goToPanel("processos", { skipRender: true, noPush: true });
+    try { if (window.renderProcesses) await window.renderProcesses(); } catch (e) { /* abre assim mesmo */ }
+    st.modal = { id: null, draft: { status: "ativo", kind: "processo", responsible_id: currentUser?.id || null, folder: "", client_name: "", ...(prefill || {}) }, parties: [{ name: "", role: "", is_client: false }], error: null };
+    renderModal();
+  };
 
   // --------------------------------------------------------------------------
   // Meu dia (tela inicial) e Timesheet geral
