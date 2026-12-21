@@ -33,6 +33,7 @@
     courts: [],
     types: [],
     lastOk: null,
+    health: null,
     loading: false,
     error: "",
     seq: 0,
@@ -206,31 +207,101 @@
     refreshBadge();
   }
 
-  // ---- contador no menu -------------------------------------------------------
-  async function refreshBadge() {
-    try {
-      if (!$("pub-badge") && !$("pub-badge-hub")) return; // o contador no menu foi retirado
-      if (typeof currentUser === "undefined" || !currentUser) return;
-      await ensureLawyers();
-      const [t, o, f] = await Promise.all([countView("todos"), countView("or"), countView("fel")]);
-      const two = groupIds("or").length && groupIds("fel").length && o + f > 0;
-      document.querySelectorAll("#pub-badge, #pub-badge-hub").forEach((el) => {
-        el.textContent = two ? `${o} | ${f}` : String(t > 999 ? "999+" : t);
-        el.title = two ? `Não tratadas — Otávio e Ricardo: ${o} · Felipe: ${f}` : "Publicações não tratadas";
-        el.classList.toggle("hidden", t === 0);
-      });
-    } catch (e) { /* contador é só um aviso */ }
+  // ---- saúde da busca (aviso na tela e bolinha vermelha no menu) -------------------
+  function bizDaysSince(iso) {
+    // dias úteis (seg-sex) entre a data e hoje, sem contar feriados
+    if (!iso) return 999;
+    const d = new Date(iso); const t = new Date();
+    d.setHours(0, 0, 0, 0); t.setHours(0, 0, 0, 0);
+    let n = 0;
+    while (d < t) { d.setDate(d.getDate() + 1); const w = d.getDay(); if (w !== 0 && w !== 6) n++; }
+    return n;
   }
-  window.pubRefreshBadge = refreshBadge;
-  (function bootBadge() {
+  function ago(iso) {
+    if (!iso) return "nunca";
+    const h = Math.floor((Date.now() - new Date(iso).getTime()) / 3600000);
+    if (h < 1) return "há menos de 1 hora";
+    if (h < 48) return `há ${h} hora${h === 1 ? "" : "s"}`;
+    return `há ${Math.floor(h / 24)} dias`;
+  }
+  async function loadHealth() {
+    const [lw, rs, set, last] = await Promise.all([
+      sb.from("pub_lawyers").select("id,name,active,last_run_at,last_ok_at"),
+      sb.from("pub_runs").select("id,lawyer_id,ok,error,finished_at").order("id", { ascending: false }).limit(15),
+      sb.from("pub_settings").select("alert_after_hours,silence_business_days").eq("id", 1).maybeSingle(),
+      sb.from("publications").select("first_seen_at").neq("status", "historico").order("first_seen_at", { ascending: false }).limit(1),
+    ]);
+    if (lw.error) throw lw.error;
+    const hours = (set.data && set.data.alert_after_hours) || 24;
+    const silenceDays = (set.data && set.data.silence_business_days) || 3;
+    const active = (lw.data || []).filter((l) => l.active);
+    const late = active.filter((l) => !l.last_ok_at || Date.now() - new Date(l.last_ok_at).getTime() > hours * 3600000);
+    const seen = new Set();
+    const failing = [];
+    (rs.data || []).forEach((r) => {
+      if (seen.has(r.lawyer_id)) return;
+      seen.add(r.lawyer_id);
+      if (r.ok === false) { const l = active.find((x) => x.id === r.lawyer_id); if (l) failing.push(l); }
+    });
+    const lastSeen = last.data && last.data[0] ? last.data[0].first_seen_at : null;
+    const silent = bizDaysSince(lastSeen) >= silenceDays;
+    st.health = { hours, silenceDays, active, late, failing, lastSeen, silent, problem: late.length > 0 || failing.length > 0 };
+    return st.health;
+  }
+  function healthHtml() {
+    const h = st.health;
+    if (!h) return "";
+    const isAdm = typeof currentProfile !== "undefined" && currentProfile && currentProfile.is_admin;
+    const btn = isAdm ? ` <button type="button" class="pub-health-btn" data-pub-sync-now>Buscar agora</button>` : "";
+    const first = (l) => esc(l.name.split(" ")[0]);
+    if (h.problem) {
+      const names = [...new Set([...h.late, ...h.failing].map(first))].join(", ");
+      const det = h.active.map((l) => `${first(l)}: ${ago(l.last_ok_at)}`).join(" · ");
+      return `<div class="pub-health is-bad" role="alert"><strong>Atenção: a busca de publicações não está funcionando como deveria.</strong> Sem busca com sucesso há mais de ${h.hours} horas ou com erro para: ${names}. Enquanto isso, novas publicações podem não estar chegando. Avise a administração.${btn}<div class="pub-health-det">Última busca com sucesso: ${det}</div></div>`;
+    }
+    if (h.silent) {
+      return `<div class="pub-health is-warn">Nenhuma publicação nova chegou há ${h.silenceDays} dias úteis ou mais (última chegada ${ago(h.lastSeen)}). A busca está rodando; pode ser só um período sem publicações.${btn}</div>`;
+    }
+    return `<div class="pub-health is-ok">Busca em dia. Última chegada de publicação ${ago(h.lastSeen)}.${btn}</div>`;
+  }
+  async function syncNow(btn) {
+    btn.disabled = true; btn.textContent = "Buscando…";
+    try {
+      const r = await sb.functions.invoke("publications-sync", { body: { action: "sync" } });
+      if (r.error) throw r.error;
+      const d = r.data || {};
+      if (d.ok === false) throw new Error(d.error || "a busca não retornou");
+      const sy = d.sync || {};
+      flash(`Busca concluída: ${sy.created ?? 0} nova(s) de ${sy.fetched ?? 0} encontrada(s)${sy.failed ? `, ${sy.failed} com erro` : ""}.`);
+    } catch (e) {
+      console.error("Buscar agora:", e);
+      flash("A busca falhou. Tente de novo em instantes.");
+    }
+    await refreshHealth();
+    await loadFilterOptions();
+    await load(false);
+  }
+  async function refreshHealth() {
+    try {
+      if (typeof currentUser === "undefined" || !currentUser) return;
+      const h = await loadHealth();
+      document.querySelectorAll("#pub-health-dot").forEach((el) => {
+        el.classList.toggle("hidden", !h.problem);
+        el.title = "A busca de publicações precisa de atenção";
+      });
+    } catch (e) { /* o aviso é só um apoio */ }
+  }
+  const refreshBadge = refreshHealth;
+  (function bootHealth() {
     let tries = 0;
     const t = setInterval(() => {
       tries++;
-      if (typeof currentUser !== "undefined" && currentUser) { clearInterval(t); refreshBadge(); }
+      if (typeof currentUser !== "undefined" && currentUser) { clearInterval(t); refreshHealth(); }
       else if (tries > 90) clearInterval(t);
     }, 1000);
-    setInterval(refreshBadge, 5 * 60 * 1000);
+    setInterval(refreshHealth, 5 * 60 * 1000);
   })();
+  window.pubRefreshBadge = refreshBadge;
 
   // ---- tela -------------------------------------------------------------------
   function lawyerChips(r) {
@@ -324,7 +395,8 @@
     const keepQ = document.activeElement && document.activeElement.id === "pub-q";
     const caret = keepQ ? document.activeElement.selectionStart : 0;
     root.innerHTML = `
-      <p class="text-xs text-brand-slate mb-3">Publicações do Diário de Justiça Eletrônico Nacional dos advogados do escritório. Última busca com sucesso: <strong>${fmtDateTime(st.lastOk)}</strong>. A busca roda sozinha duas vezes por dia.</p>
+      ${healthHtml()}
+      <p class="text-xs text-brand-slate mb-3">Publicações do Diário de Justiça Eletrônico Nacional dos advogados do escritório. Última busca com sucesso: <strong>${fmtDateTime(st.lastOk)}</strong>.</p>
       <div class="flex gap-2 mb-2 overflow-x-auto" title="Não tratadas em cada grupo">${view("or", GROUPS.or.label)}${view("fel", GROUPS.fel.label)}${view("todos", "Todos")}</div>
       ${filtersHtml()}
       <div class="flex gap-2 mb-3 overflow-x-auto">${tab("nao_tratada")}${tab("tratada")}${tab("descartada")}</div>
@@ -495,6 +567,7 @@
     const tg = t.closest("[data-pub-toggle]"); if (tg) return void toggleOpen(Number(tg.dataset.pubToggle));
     if (handleAct(t, st.rows, () => load(false))) return;
     const op = t.closest("[data-pub-open-proc]"); if (op) return void openProcessInNemo(Number(op.dataset.pubOpenProc));
+    const sn = t.closest("[data-pub-sync-now]"); if (sn) return void syncNow(sn);
     const vw = t.closest("[data-pub-view]");
     if (vw) { readQ(); st.view = vw.dataset.pubView; st.f.lawyer = ""; st.rows = []; return void load(false); }
     const tab = t.closest("[data-pub-tab]"); if (tab) { st.tab = tab.dataset.pubTab; st.rows = []; return void load(false); }
@@ -530,7 +603,7 @@
     st.open = new Set();
     paint();
     try { if (window.pubEnsurePeople) await window.pubEnsurePeople(); } catch (e) { /* nomes ficam de fora */ }
-    await loadFilterOptions();
+    await Promise.all([loadFilterOptions(), refreshHealth()]);
     await load(false);
   };
 

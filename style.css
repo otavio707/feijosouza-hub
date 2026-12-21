@@ -410,3 +410,10 @@ body.rp-open > *:not(#rel-print) { display: none !important; }
 .pub-hub-item { display:none; }
 @media (max-width:767px) { .pub-hub-item { display:block; } }
 #pub-badge { margin-left:.35rem; }
+.pub-dot { display:inline-block; width:.5rem; height:.5rem; border-radius:999px; background:#DC2626; margin-left:.35rem; vertical-align:middle; }
+.pub-health { border-radius:.75rem; padding:.6rem .85rem; margin-bottom:.75rem; font-size:.82rem; border:1px solid; }
+.pub-health.is-bad { background:#FEF2F2; border-color:#FCA5A5; color:#7F1D1D; }
+.pub-health.is-warn { background:#FFFBEB; border-color:#FCD34D; color:#78350F; }
+.pub-health.is-ok { background:#F0FDF4; border-color:#BBF7D0; color:#14532D; }
+.pub-health-det { margin-top:.3rem; font-size:.75rem; opacity:.85; }
+.pub-health-btn { margin-left:.5rem; text-decoration:underline; background:none; border:0; padding:0; font:inherit; cursor:pointer; color:inherit; font-weight:600; }
